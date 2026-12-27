@@ -1,0 +1,351 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>Thermiques RD</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex">
+<link rel="icon" href="../favicon.ico">
+<style>
+:root{--bg:#fff;--panel:#f1f4f7;--ink:#111;--soft:#4a5663;--acc:#ffe94d}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 system-ui,Roboto,sans-serif}
+main{max-width:1240px;margin:auto;padding:12px}
+h1{font-size:24px;margin:0 0 10px}
+h2{font-size:19px;margin:18px 0 6px}
+button,input{font:inherit;min-height:44px;border-radius:8px;border:1px solid #b8c2cc;background:var(--panel);color:var(--ink);padding:8px 12px}
+button[aria-pressed=true]{background:var(--acc);color:#1b1b1b;border-color:var(--acc);font-weight:600}
+button:focus-visible,input:focus-visible,summary:focus-visible{outline:3px solid #16508c;outline-offset:2px}
+.row{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:8px}
+.soft{color:var(--soft);font-size:14px}
+canvas{display:block;width:100%;height:400px;touch-action:pan-y;-webkit-user-select:none;user-select:none}.zoom button{padding:6px 10px;font-size:15px}
+@media(orientation:landscape) and (max-height:520px){canvas{height:320px}h1{display:none}h2{margin-top:4px}}
+.read{min-height:48px;padding:6px 0;font-size:15px}
+.days{display:grid;grid-template-columns:repeat(auto-fit,minmax(165px,1fr));gap:8px}
+.day{background:var(--panel);border-radius:8px;padding:10px;font-size:15px}
+.day b{display:block;font-size:16px;margin-bottom:3px}
+.warn{color:#a01818;font-weight:600}
+.key{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:14px;margin:8px 0}
+.key i{display:inline-block;width:22px;height:4px;vertical-align:middle;margin-right:5px}
+details{margin-top:16px;border-top:1px solid #ccd4dc;padding-top:10px}
+summary{cursor:pointer;min-height:44px;display:flex;align-items:center;font-weight:600}
+form{display:grid;gap:8px;max-width:460px}
+a{color:#16508c}
+</style>
+</head>
+<body>
+<main>
+<h1>Thermiques en République dominicaine</h1>
+<div class="row" id="spots" role="group" aria-label="Site"></div>
+<div class="row" style="align-items:center"><button id="reload">Actualiser</button><div id="status" class="soft" role="status" style="flex:1"></div></div>
+<div id="out"></div>
+
+<div class="key">
+<span><i style="background:#f00"></i>Plafond utilisable (Top of usable lift)</span>
+<span><i style="background:#000"></i>Sommet de la couche convective (BL top)</span>
+<span><i style="background:#ffb6c6"></i>Base des cumulus (CCL)</span>
+<span><i style="background:#fff;height:12px;border:1px solid #888"></i>Cumulus (Cu cloud)</span>
+<span><i style="background:repeating-linear-gradient(90deg,#e0a800 0 5px,transparent 5px 9px)"></i>Altitude du déco</span>
+<span>Barbules de vent en km/h : petite 5, grande 10, fanion 50</span>
+</div>
+
+<details><summary>Ajouter ou retirer un site</summary>
+<form id="add">
+<label>Nom du site<br><input id="n" required maxlength="30"></label>
+<label>Coordonnées (comme dans Google Maps)<br><input id="c" required placeholder="18.9605, -71.2496" inputmode="text"></label>
+<button>Ajouter</button>
+<div id="addmsg" class="warn" role="status"></div>
+</form>
+<div class="row" id="del" style="margin-top:10px"></div>
+</details>
+
+<details><summary>Comment lire et quelles limites</summary>
+<p>Touchez le graphique pour lire une heure précise. Écartez deux doigts pour zoomer, glissez un doigt sur le côté pour avancer dans le temps, ou choisissez directement un jour. Le haut du graphique s'arrête un peu au-dessus du plafond utilisable.</p>
+<p>La force du thermique est calculée à partir du chauffage du sol et de l'épaisseur de la couche convective donnés par le modèle. Le plafond utilisable est la hauteur où l'air monte encore à 1,1 m/s, soit à peu près le taux de chute d'un parapente, sans dépasser la base des nuages. C'est la même famille de méthode que XC Skies, mais pas sa formule exacte : les chiffres peuvent différer.</p>
+<p>Le RRFS est lu sur un relief lissé à 13 km. Brises locales, effets de vallée et thermiques de pente sont donc mal vus.</p>
+<p>C'est une estimation, pas une prévision aéronautique officielle. Observez toujours les conditions sur place.</p>
+<p>Données : <a href="https://open-meteo.com/">Open-Meteo.com</a>, modèle RRFS de la NOAA.</p>
+</details>
+</main>
+<script>
+{
+const DEF=[
+ {n:"Casabito",la:19.033215,lo:-70.482477,z:860},
+ {n:"Galván",la:18.5610,lo:-71.3150,z:1038},
+ {n:"Las Agüitas",la:18.960504,lo:-71.249603,z:990},
+ {n:"La Hoz",la:18.160,lo:-71.284,z:1600}];
+const LEV=[1000,975,950,925,900,875,850,825,800,775,750,725,700,675,650,600];
+const COL=["#1a5490","#2166ac","#4393c3","#7fb8d9","#bcdaea","#e6eff5","#fddbc8","#f4a582","#d6604d","#b2182b","#67001f"];
+const SINK=1.1;
+const $=i=>document.getElementById(i);
+const store={get(k){try{return JSON.parse(localStorage.getItem(k))}catch{return null}},set(k,v){try{localStorage.setItem(k,JSON.stringify(v));return true}catch{return false}}};
+let spots=store.get("tw-spots")||DEF,cur=0,model="ncep_rrfs_north_america",cache={},seq=0;
+
+/* --- physique --- */
+const theta=(T,p)=>(T+273.15)*Math.pow(1000/p,0.2857);
+const es=T=>6.112*Math.exp(17.67*T/(T+243.5));
+const mix=(e,p)=>0.622*e/(p-e);
+const dewFromQ=(q,p)=>{const e=q*p/(0.622+q),l=Math.log(e/6.112);return 243.5*l/(17.67-l)};
+const shape=x=>x<=0||x>=0.909?0:Math.cbrt(x)*(1-1.1*x)/0.4575;
+function hour(h,i,zs){
+  const g=k=>h[k]?h[k][i]:null,T=g("temperature_2m"),Td=g("dew_point_2m"),ps=g("surface_pressure");
+  if(T==null||Td==null||ps==null)return null;
+  const L=[];
+  for(const p of LEV){const z=g(`geopotential_height_${p}hPa`),t=g(`temperature_${p}hPa`);
+    if(z==null||t==null||z<zs+20)continue;
+    L.push({p,z,t,rh:g(`relative_humidity_${p}hPa`),ws:g(`wind_speed_${p}hPa`),wd:g(`wind_direction_${p}hPa`)})}
+  if(L.length<3)return null;
+  const H=g("sensible_heat_flux"),LE=g("latent_heat_flux");
+  const Hv=(H||0)+0.07*Math.max(0,LE||0),q0=mix(es(Td),ps);
+  let zi=g("boundary_layer_height");
+  if(zi==null)return null;
+  let th=theta(T,ps),qs=q0,n=1;
+  for(const l of L)if(l.z<zs+0.7*zi&&l.rh!=null){th+=theta(l.t,l.p);qs+=mix(es(l.t)*l.rh/100,l.p);n++}
+  th/=n;qs/=n;
+  const Ts=th/Math.pow(1000/ps,0.2857)-273.15,lcl=zs+Math.max(0,125*(Ts-dewFromQ(qs,ps)));
+  const ws=Hv>10&&zi>100?Math.cbrt(9.81/(T+273.15)*Hv/(1.12*1005)*zi):0;
+  let top=zs;for(let x=0.227;x<0.91;x+=0.005){if(ws*shape(x)>=SINK)top=zs+x*zi;else break}
+  top=Math.min(top,Math.max(lcl,zs));
+  const W=[{z:zs+10,ws:g("wind_speed_10m"),wd:g("wind_direction_10m")},...L].filter(w=>w.ws!=null&&w.wd!=null);
+  if(!ws)zi=0;
+  return{zs,zi,bl:zs+zi,lcl,w:ws,top,W,T,gust:g("wind_gusts_10m"),rain:g("precipitation")||0,cape:g("cape")||0,cc:g("cloud_cover")};
+}
+function build(r){
+  const zs=r.elevation,hs=r.hourly.time.map((s,i)=>({s,h:hour(r.hourly,i,zs)}));
+  while(hs.length&&!hs[hs.length-1].h)hs.pop();
+  const f=k=>slopes(hs.map(o=>o.h?o.h[k]:null));
+  return{zs,hs,m:{zi:f("zi"),bl:f("bl"),lcl:f("lcl"),w:f("w"),top:f("top")}};
+}
+/* interpolation cubique monotone : courbes lisses sans dépassement */
+function slopes(y){return y.map((v,i)=>{const a=y[i-1],b=y[i+1];if(v==null||a==null||b==null)return 0;const p=v-a,q=b-v;return p*q<=0?0:2*p*q/(p+q)})}
+
+/* --- données --- */
+async function getJSON(u){
+  let err;
+  for(let k=0;k<4;k++){
+    if(k)await new Promise(r=>setTimeout(r,900*k));
+    const ac=new AbortController(),to=setTimeout(()=>ac.abort(),25000);
+    try{
+      const r=await fetch(u,{signal:ac.signal,cache:"no-store"}),j=await r.json();
+      if(!r.ok)throw Error(j.reason||("Erreur "+r.status));
+      const a=Array.isArray(j)?j:[j];
+      if(a[0].hourly&&a.some(x=>!x.hourly.temperature_2m||x.hourly.temperature_2m.every(v=>v==null)))throw Error("Le serveur a renvoyé des données incomplètes");
+      return a;
+    }catch(e){err=e}finally{clearTimeout(to)}
+  }
+  throw err;
+}
+function urlFor(list,m){
+  const v=["temperature_2m","dew_point_2m","surface_pressure","boundary_layer_height","sensible_heat_flux","latent_heat_flux","precipitation","cape","cloud_cover","wind_speed_10m","wind_direction_10m","wind_gusts_10m"];
+  for(const p of LEV)for(const k of["temperature","relative_humidity","geopotential_height","wind_speed","wind_direction"])v.push(`${k}_${p}hPa`);
+  return"https://api.open-meteo.com/v1/forecast?latitude="+list.map(s=>s.la)+"&longitude="+list.map(s=>s.lo)+"&elevation="+list.map(()=>"nan")+"&hourly="+v+"&models="+m+"&forecast_days=5&timezone=America%2FSanto_Domingo";
+}
+async function load(force){
+  const id=++seq,list=cur<0?spots:[spots[cur]],key=s=>model+"|"+s.la+"|"+s.lo;
+  const miss=list.filter(s=>force||!cache[key(s)]||Date.now()-cache[key(s)].at>36e5);
+  if(miss.length){
+    $("status").textContent="Chargement des prévisions…";
+    try{
+      const a=await getJSON(urlFor(miss,model)),m=model;
+      miss.forEach((s,i)=>cache[m+"|"+s.la+"|"+s.lo]={at:Date.now(),d:build(a[i])});
+    }catch(e){
+      if(id!==seq)return;
+      $("out").replaceChildren();
+      $("status").textContent="Impossible de charger les prévisions. Vérifiez la connexion, puis touchez Actualiser. ("+e.message+")";return;
+    }
+  }
+  if(id!==seq)return;
+  const at=new Date(Math.min(...list.map(s=>cache[key(s)].at)));
+  $("status").textContent="Version 4. RRFS 13 km, chargé à "+at.toLocaleTimeString("fr-FR",{hour:"2-digit",minute:"2-digit"});
+  render(list.map(s=>({s,d:cache[key(s)].d})));
+}
+
+/* --- affichage --- */
+const el=(t,c,x)=>{const e=document.createElement(t);if(c)e.className=c;if(x!=null)e.textContent=x;return e};
+const r50=z=>(Math.round(z/50)*50).toLocaleString("fr-FR");
+let shown=[];
+const NF="system-ui,Roboto,sans-serif",dayName=(k,o)=>new Date(k+"T12:00:00Z").toLocaleDateString("fr-FR",{...o,timeZone:"UTC"});
+function render(items){
+  $("out").replaceChildren();shown=[];
+  for(const{s,d}of items){
+    const box=el("section");
+    box.append(el("h2","",s.n),el("div","soft",`Déco ${s.z} m. Sol du modèle à cet endroit : ${Math.round(d.zs)} m.`));
+    const cv=el("canvas"),zb=el("div","row zoom");zb.setAttribute("role","group");zb.setAttribute("aria-label","Zoom");
+    cv.setAttribute("role","img");cv.setAttribute("aria-label","Thermiques à "+s.n+", détaillés sous le graphique");
+    const rd=el("div","read soft","Écartez deux doigts pour zoomer. Touchez pour lire une heure."),g=el("div","days"),by={};
+    d.hs.forEach(o=>(by[o.s.slice(0,10)]??=[]).push({h:o.h,t:+o.s.slice(11,13)}));
+    for(const k in by){const x=by[k].filter(o=>o.h&&o.t>=7&&o.t<=19);if(x.length>=9)g.append(dayCard(dayName(k,{weekday:"long",day:"numeric",month:"short"}),x,s))}
+    box.append(zb,cv,rd,g);$("out").append(box);
+    const N=d.hs.length-1,it={cv,d,s,rd,sel:null,a:0,b:N,zb:[]};shown.push(it);
+    const zoomBtn=(t,a,b)=>{const q=el("button","",t);q.onclick=()=>{it.a=a;it.b=b;draw(it)};zb.append(q);it.zb.push({q,a,b})};
+    zoomBtn("Tout",0,N);
+    Object.keys(by).forEach((k,i)=>{if(by[k].filter(o=>o.h&&o.t>=7&&o.t<=19).length>=9)zoomBtn(dayName(k,{weekday:"short",day:"numeric"}),i*24+6,Math.min(N,i*24+20))});
+    for(const[t,f,l]of[["−",1.6,"Dézoomer"],["+",1/1.6,"Zoomer"]]){const q=el("button","",t);q.setAttribute("aria-label",l);q.onclick=()=>{const m=(it.a+it.b)/2,w=(it.b-it.a)*f;setView(it,m-w/2,m+w/2)};zb.append(q)}
+    draw(it);gestures(it);
+    cv.addEventListener("click",e=>{if(!it.moved)pick(it,e)});
+  }
+}
+function dayCard(name,ok,s){
+  const c=el("div","day");c.append(el("b","",name));
+  const u=ok.filter(o=>o.h.top-o.h.zs>=300);
+  if(!u.length)c.append(el("div","","Pas de thermique exploitable selon le modèle"));
+  else{
+    const b=u.reduce((a,o)=>o.h.top>a.h.top?o:a),w=Math.max(...u.map(o=>o.h.w)),dz=b.h.top-s.z;
+    c.append(el("div","",u.length>1?`Créneau ${u[0].t} h à ${u[u.length-1].t} h`:`Créneau bref vers ${u[0].t} h`),
+      el("div","",`Plafond ${r50(b.h.top)} m vers ${b.t} h`),
+      el("div","soft",dz>=0?`${r50(dz)} m au-dessus du déco`:"Sous l'altitude du déco"),
+      el("div","",`Thermiques jusqu'à ${w.toFixed(1).replace(".",",")} m/s`),
+      el("div","",u.some(o=>o.h.bl>o.h.lcl)?"Cumulus probables":"Thermiques bleus"));
+  }
+  const mid=ok.filter(o=>o.t>=9&&o.t<=17),rain=mid.reduce((a,o)=>a+o.h.rain,0),cape=Math.max(0,...mid.map(o=>o.h.cape));
+  if(rain>=0.3)c.append(el("div","warn",`Pluie : ${rain.toFixed(1).replace(".",",")} mm de 9 h à 17 h`));
+  if(cape>=1000)c.append(el("div","warn","Air très instable, surdéveloppement possible"));
+  return c;
+}
+const lerp=(a,b,f)=>a+(b-a)*f;
+function at(d,t){
+  const i=Math.min(d.hs.length-2,Math.floor(t)),a=d.hs[i].h,b=d.hs[i+1].h;if(!a||!b)return null;
+  const f=t-i,f2=f*f,f3=f2*f,o={zs:d.zs};
+  for(const k in d.m)o[k]=(2*f3-3*f2+1)*a[k]+(f3-2*f2+f)*d.m[k][i]+(3*f2-2*f3)*b[k]+(f3-f2)*d.m[k][i+1];
+  return o;
+}
+function windAt(h,z){
+  const W=h.W;let a=W[0],b=W[0];
+  for(const w of W){if(w.z<=z)a=w;b=w;if(w.z>=z)break}
+  const f=b.z<=a.z?0:(z-a.z)/(b.z-a.z),R=Math.PI/180;
+  const u=lerp(a.ws*Math.sin(a.wd*R),b.ws*Math.sin(b.wd*R),f),v=lerp(a.ws*Math.cos(a.wd*R),b.ws*Math.cos(b.wd*R),f);
+  return{s:Math.hypot(u,v),d:(Math.atan2(u,v)/R+360)%360};
+}
+function later(it){if(!it.raf)it.raf=requestAnimationFrame(()=>{it.raf=0;draw(it)})}
+function setView(it,a,b){
+  const N=it.d.hs.length-1,w=Math.max(6,Math.min(N,b-a));a=Math.max(0,Math.min(N-w,a));it.a=a;it.b=a+w;later(it);
+}
+function gestures(it){
+  const cv=it.cv;let g=null;
+  const pos=t=>{const G=geo(it),l=cv.getBoundingClientRect().left+G.L;return{w:G.w-G.L-G.R,x:[...t].map(q=>q.clientX-l),y:t[0].clientY,d:t.length>1?Math.hypot(t[0].clientX-t[1].clientX,t[0].clientY-t[1].clientY):0}};
+  const start=e=>{const p=pos(e.touches);if(e.touches.length===1&&!g)it.moved=false;
+    if(e.touches.length>=2){it.moved=true;e.preventDefault()}
+    g={n:e.touches.length,x:p.x,y:p.y,d:p.d,a:it.a,b:it.b,pan:false}};
+  cv.addEventListener("touchstart",start,{passive:false});
+  cv.addEventListener("touchmove",e=>{
+    if(!g)return;const p=pos(e.touches),r=(g.b-g.a)/p.w;
+    if(e.touches.length>=2&&g.n>=2){
+      e.preventDefault();
+      const d0=Math.max(30,g.d),d1=Math.max(30,p.d);
+      const m0=(g.x[0]+g.x[1])/2,m1=(p.x[0]+p.x[1])/2,w=Math.max(6,Math.min(it.d.hs.length-1,(g.b-g.a)*d0/d1));
+      const a=g.a+m0*r-m1/p.w*w;setView(it,a,a+w);
+    }else if(g.n===1){
+      const dx=p.x[0]-g.x[0],dy=p.y-g.y;
+      if(!g.pan&&Math.abs(dx)>8&&Math.abs(dx)>Math.abs(dy)&&g.b-g.a<it.d.hs.length-1.01)g.pan=true;
+      if(g.pan){e.preventDefault();it.moved=true;setView(it,g.a-dx*r,g.b-dx*r)}
+    }
+  },{passive:false});
+  const end=e=>{if(e.touches.length)start(e);else g=null};
+  cv.addEventListener("touchend",end);cv.addEventListener("touchcancel",end);
+}
+function geo(it){
+  const w=it.cv.clientWidth,h=it.cv.clientHeight,nar=w<560,a=it.a,b=it.b;
+  const vis=it.d.hs.slice(Math.floor(a),Math.ceil(b)+1).map(o=>o.h).filter(Boolean);
+  const lo=Math.floor(it.d.zs/100)*100,hi=Math.ceil((Math.max(lo+800,it.s.z+200,...vis.map(x=>x.top))+200)/100)*100;
+  const L=nar?46:62,R=nar?50:82,T=34,B=62;
+  return{w,h,nar,L,R,T,B,a,b,lo,hi,n:it.d.hs.length-1,ph:(w-L-R)/(b-a),bot:h-B,y:z=>T+(hi-z)/(hi-lo)*(h-T-B),x:t=>L+(t-a)/(b-a)*(w-L-R)};
+}
+function barb(c,x,y,w,k){
+  c.save();c.translate(x,y);c.scale(k,k);
+  if(w.s<2.5){c.beginPath();c.arc(0,0,4,0,7);c.stroke();c.restore();return}
+  c.rotate(w.d*Math.PI/180);c.beginPath();c.moveTo(0,11);c.lineTo(0,-11);
+  let v=Math.round(w.s/5)*5,p=-11;
+  while(v>=50){c.moveTo(0,p);c.lineTo(9,p+2);c.lineTo(0,p+5);p+=6;v-=50}
+  while(v>=10){c.moveTo(0,p);c.lineTo(9,p-3);p+=4;v-=10}
+  if(v>=5){if(p===-11)p+=4;c.moveTo(0,p);c.lineTo(5,p-2)}
+  c.stroke();c.restore();
+}
+function draw(it){
+  const{cv,d,s}=it,G=geo(it),r=devicePixelRatio||1;if(!G.w)return;
+  cv.width=Math.round(G.w*r);cv.height=Math.round(G.h*r);
+  const c=cv.getContext("2d"),xe=G.w-G.R;c.scale(r,r);
+  c.fillStyle="#fff";c.fillRect(0,0,G.w,G.h);c.fillStyle=COL[0];c.fillRect(G.L,G.T,xe-G.L,G.bot-G.T);
+  const smp=[];for(let x=G.L;x<=xe;x+=0.5)smp.push([x,at(d,Math.min(G.n,G.a+(x-G.L)/G.ph))]);
+  for(const[x,o]of smp){
+    if(!o||o.w<=0.05||o.zi<20)continue;
+    let y0=Math.max(G.T,G.y(o.bl)),q0=0;
+    for(let y=y0;y<=G.bot+1;y++){
+      const v=y>G.bot?-1:o.w*shape((G.hi-(y-G.T)/(G.bot-G.T)*(G.hi-G.lo)-o.zs)/o.zi),q=v>=0.05?Math.min(10,1+Math.floor(v)):0;
+      if(q!==q0||y>G.bot){if(q0){c.fillStyle=COL[q0];c.fillRect(x,y0,0.6,Math.min(y,G.bot)-y0)}y0=y;q0=q}
+    }
+    if(o.bl>o.lcl){const u=Math.max(G.T,G.y(o.bl)),l=G.y(o.lcl);if(l>u){c.fillStyle="#fff";c.fillRect(x,u,0.6,l-u)}}
+  }
+  c.save();c.beginPath();c.rect(G.L,G.T,xe-G.L,G.bot-G.T+4);c.clip();
+  c.setLineDash([5,4]);c.lineWidth=1;c.strokeStyle="rgba(0,15,40,.35)";c.beginPath();
+  const zs=[100,200,400,500,1000].find(q=>q/(G.hi-G.lo)*(G.bot-G.T)>=24)||1000,ts=[1,2,3,4,8].find(q=>q*G.ph>=26)||12,off=ts===8?4:0,t0=Math.ceil((G.a-off)/ts-1e-6)*ts+off;
+  for(let z=G.lo;z<=G.hi;z+=zs){c.moveTo(G.L,G.y(z));c.lineTo(xe,G.y(z))}
+  for(let t=t0;t<=G.b+1e-6;t+=ts){c.moveTo(G.x(t),G.T);c.lineTo(G.x(t),G.bot)}
+  c.stroke();
+  c.lineWidth=1.8;c.strokeStyle="#ffcf33";c.beginPath();c.moveTo(G.L,G.y(s.z));c.lineTo(xe,G.y(s.z));c.stroke();c.setLineDash([]);
+  c.strokeStyle="#161616";c.lineWidth=1.3;c.lineJoin="round";
+  const st=G.ph>=17?1:[3,6,12].find(q=>q*G.ph>=26)||24,side=st*G.ph>=44,k=Math.min(1,st*G.ph/25),zp=zs/(G.hi-G.lo)*(G.bot-G.T),num=side||(st===1&&zp>=32);
+  c.font=(side?"600 12px ":"600 10px ")+NF;c.textBaseline="middle";
+  for(let t=Math.ceil(G.a/st)*st;t<=G.b;t+=st){const h=d.hs[t]?.h,x=G.x(t);if(!h||x<G.L+8||x>xe-8)continue;
+    for(let z=G.lo+zs/2;z<G.hi;z+=zs)if(z>=d.zs-zs/2){const w=windAt(h,z),y=G.y(z);barb(c,x,side?y:num?y-5:y,w,k);
+      if(num){const q=String(Math.round(w.s)),X=side?x+13+(w.d>10&&w.d<170?6:0):x,Y=side?y:y+12;c.textAlign=side?"left":"center";c.lineWidth=3;c.strokeStyle="rgba(255,255,255,.85)";c.strokeText(q,X,Y);c.fillStyle="#111";c.fillText(q,X,Y);c.strokeStyle="#161616";c.lineWidth=1.3}}}
+  const line=(k,col,wd,dy)=>{c.strokeStyle=col;c.lineWidth=wd;c.beginPath();let on=false;
+    for(const[x,o]of smp){if(!o){on=false;continue}const y=Math.min(G.bot,G.y(o[k]))+dy;on?c.lineTo(x,y):c.moveTo(x,y);on=true}c.stroke()};
+  line("lcl","#ffb6c6",2.4,0);line("bl","#000",2.6,0);line("top","#f00",3.2,1);
+  if(it.sel!=null){const x=G.x(it.sel);c.strokeStyle="rgba(120,30,30,.85)";c.lineWidth=4;c.beginPath();c.moveTo(x,G.T);c.lineTo(x,G.bot);c.stroke()}
+  c.restore();
+  c.strokeStyle="#111";c.lineWidth=1.6;c.beginPath();c.moveTo(G.L,G.T);c.lineTo(G.L,G.bot);c.lineTo(xe,G.bot);
+  const yb=G.bot+20;c.moveTo(G.L,yb+7);c.lineTo(G.L,yb);c.lineTo(xe,yb);c.lineTo(xe,yb+7);c.stroke();
+  c.fillStyle="#111";c.textBaseline="middle";c.font="12px "+NF;c.textAlign="right";
+  for(let z=G.lo;z<=G.hi;z+=zs)c.fillText(z.toLocaleString("fr-FR"),G.L-6,G.y(z));
+  c.textAlign="center";
+  for(let t=t0;t<=G.b+1e-6;t+=ts)c.fillText(String(t%24).padStart(2,"0"),G.x(t),G.bot+10);
+  c.font="13px "+NF;
+  for(let t=Math.floor(G.a/24)*24;t<G.b;t+=24){const a=G.x(Math.max(t,G.a)),b=G.x(Math.min(G.b,t+24)),lab=dayName(d.hs[t].s.slice(0,10),b-a<74?{weekday:"short",day:"numeric"}:{weekday:"short",day:"numeric",month:"short"});
+    if(c.measureText(lab).width<b-a+4)c.fillText(lab,(a+b)/2,yb+14);
+    if(t>G.a){c.beginPath();c.moveTo(a,yb);c.lineTo(a,yb+7);c.stroke()}}
+  c.font="12px "+NF;c.fillText("Heure locale (UTC-4)",(G.L+xe)/2,yb+32);
+  c.font="600 14px "+NF;c.fillText(G.nar?s.n+" : thermiques":s.n+" : vitesse verticale des thermiques",(G.L+xe)/2,14);
+  c.textAlign="left";c.fillText("RRFS",4,14);
+  const v=(t,x)=>{c.save();c.translate(x,(G.T+G.bot)/2);c.rotate(-Math.PI/2);c.textAlign="center";c.font="12px "+NF;c.fillText(t,0,0);c.restore()};
+  if(!G.nar)v("Altitude (m)",8);v("Thermique (m/s)",xe+(G.nar?8:13));
+  const n=COL.length,H=(G.bot-G.T)/n,bx=xe+(G.nar?16:24),bw=G.nar?12:18;
+  COL.forEach((q,i)=>{c.fillStyle=q;c.fillRect(bx,G.bot-(i+1)*H,bw,H+.5)});
+  c.strokeStyle="#111";c.lineWidth=1.2;c.strokeRect(bx,G.T,bw,G.bot-G.T);c.fillStyle="#111";
+  ["0",G.nar?"":"0,05",1,2,3,4,5,6,7,8,9,10].forEach((q,i)=>c.fillText(q,bx+bw+3,G.bot-i*H));
+  for(const o of it.zb)o.q.setAttribute("aria-pressed",Math.abs(o.a-it.a)<.3&&Math.abs(o.b-it.b)<.3);
+}
+function pick(it,e){
+  const G=geo(it),b=it.cv.getBoundingClientRect(),t=Math.round(G.a+(e.clientX-b.left-G.L)/G.ph);
+  if(t<G.a-.5||t>G.b+.5||!it.d.hs[t])return;const o=it.d.hs[t],h=o.h;it.sel=t;draw(it);
+  if(!h){it.rd.textContent="Pas de donnée à cette heure.";return}
+  const z=Math.max(it.s.z,h.zs+10),w=windAt(h,z),dir=["N","NE","E","SE","S","SO","O","NO"];
+  it.rd.className="read";
+  it.rd.textContent=`${dayName(o.s.slice(0,10),{weekday:"long",day:"numeric"})}, ${+o.s.slice(11,13)} h : `+(h.top>h.zs+100?`plafond ${r50(h.top)} m, thermiques ${h.w.toFixed(1).replace(".",",")} m/s, `:"pas de thermique exploitable, ")+
+   `base des cumulus ${r50(h.lcl)} m. Vent à ${Math.round(z)} m : ${dir[Math.round(w.d/45)%8]} ${Math.round(w.s)} km/h.`+(h.rain>=0.1?` Pluie ${h.rain.toFixed(1).replace(".",",")} mm.`:"");
+}
+function buttons(){
+  const mk=(txt,on,f)=>{const b=el("button","",txt);b.setAttribute("aria-pressed",on);b.onclick=f;return b};
+  $("spots").replaceChildren(...spots.map((s,i)=>mk(s.n,i===cur,()=>{cur=i;buttons();load()})),mk("Tous",cur<0,()=>{cur=-1;buttons();load()}));
+  $("del").replaceChildren(...(spots.length>1?spots:[]).map((s,i)=>{const b=el("button","","Retirer "+s.n);b.onclick=()=>{spots=spots.filter((_,j)=>j!==i);store.set("tw-spots",spots);cur=0;buttons();load()};return b}));
+}
+$("reload").onclick=()=>load(true);
+$("add").addEventListener("submit",async e=>{
+  e.preventDefault();
+  const m=$("c").value.match(/(-?\d+(?:[.,]\d+)?)\s*[,;\s]\s*(-?\d+(?:[.,]\d+)?)/),msg=$("addmsg");
+  if(!m){msg.textContent="Coordonnées illisibles. Exemple : 18.9605, -71.2496";return}
+  const la=+m[1].replace(",","."),lo=+m[2].replace(",",".");
+  if(Math.abs(la)>90||Math.abs(lo)>180){msg.textContent="Coordonnées hors limites.";return}
+  msg.textContent="Recherche de l'altitude…";
+  try{
+    const a=await getJSON(`https://api.open-meteo.com/v1/elevation?latitude=${la}&longitude=${lo}`);
+    spots=[...spots,{n:$("n").value.trim(),la,lo,z:Math.round(a[0].elevation[0])}];cur=spots.length-1;
+    msg.textContent=store.set("tw-spots",spots)?"Site ajouté.":"Site ajouté, mais ce navigateur ne le gardera pas après fermeture.";
+    e.target.reset();buttons();load();
+  }catch(x){msg.textContent="Altitude introuvable, vérifiez la connexion et réessayez."}
+});
+let rt;addEventListener("resize",()=>{clearTimeout(rt);rt=setTimeout(()=>shown.forEach(draw),120)});
+buttons();load();
+}
+</script>
+</body>
+</html>
