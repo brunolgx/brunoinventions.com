@@ -27,6 +27,7 @@ canvas{display:block;width:100%;height:400px;touch-action:pan-y;-webkit-user-sel
 .warn{color:#a01818;font-weight:600}
 .key{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:14px;margin:8px 0}
 .key i{display:inline-block;width:22px;height:4px;vertical-align:middle;margin-right:5px}
+.tw{overflow-x:auto}table{border-collapse:collapse;font-size:14px}th,td{border-bottom:1px solid #ccd4dc;padding:7px 10px 7px 0;text-align:left}
 details{margin-top:16px;border-top:1px solid #ccd4dc;padding-top:10px}
 summary{cursor:pointer;min-height:44px;display:flex;align-items:center;font-weight:600}
 form{display:grid;gap:8px;max-width:460px}
@@ -48,6 +49,11 @@ a{color:#16508c}
 <span><i style="background:repeating-linear-gradient(90deg,#e0a800 0 5px,transparent 5px 9px)"></i>Altitude du déco</span>
 <span>Barbules de vent en km/h : petite 5, grande 10, fanion 50</span>
 </div>
+
+<details><summary>Contrôle : vols de La Hoz du 28 décembre</summary>
+<p>Compare le RRFS de ce jour-là aux deux traces GPS, aux trois points de la route et à l'ancien point.</p>
+<button id="chkb">Comparer</button><div id="chk" role="status" style="margin-top:10px"></div>
+</details>
 
 <details><summary>Ajouter ou retirer un site</summary>
 <form id="add">
@@ -73,13 +79,20 @@ const DEF=[
  {n:"Casabito",la:19.033215,lo:-70.482477,z:860},
  {n:"Galván",la:18.5610,lo:-71.3150,z:1038},
  {n:"Las Agüitas",la:18.960504,lo:-71.249603,z:990},
- {n:"La Hoz",la:18.160,lo:-71.284,z:1600}];
+ {n:"La Hoz 1",g:"La Hoz",la:18.186,lo:-71.367},
+ {n:"La Hoz 2",g:"La Hoz",la:18.257,lo:-71.421},
+ {n:"La Hoz 3",g:"La Hoz",la:18.327,lo:-71.487}];
+const OLD={n:"Ancien point La Hoz",la:18.160,lo:-71.284,z:1600};
+/* mesures GPS des deux vols du 28/12/2026 autour de chaque point (rayon 4,5 km) */
+const VOL="2026-12-28",OBS=[{h:[13,14],max:1359,up:3.1},{h:[14],max:1228,up:2.4},{h:[14,15],max:1263,up:3.2}];
 const LEV=[1000,975,950,925,900,875,850,825,800,775,750,725,700,675,650,600];
 const COL=["#1a5490","#2166ac","#4393c3","#7fb8d9","#bcdaea","#e6eff5","#fddbc8","#f4a582","#d6604d","#b2182b","#67001f"];
 const SINK=1.1;
 const $=i=>document.getElementById(i);
 const store={get(k){try{return JSON.parse(localStorage.getItem(k))}catch{return null}},set(k,v){try{localStorage.setItem(k,JSON.stringify(v));return true}catch{return false}}};
-let spots=store.get("tw-spots")||DEF,cur=0,model="ncep_rrfs_north_america",cache={},seq=0;
+let spots=store.get("tw-spots")||DEF;
+{const i=spots.findIndex(s=>s.n==="La Hoz"&&s.la===OLD.la&&s.lo===OLD.lo);if(i>=0){spots=[...spots];spots.splice(i,1,...DEF.filter(s=>s.g));store.set("tw-spots",spots)}}
+let cur=0,model="ncep_rrfs_north_america",cache={},seq=0;
 
 /* --- physique --- */
 const theta=(T,p)=>(T+273.15)*Math.pow(1000/p,0.2857);
@@ -141,7 +154,7 @@ function urlFor(list,m){
   return"https://api.open-meteo.com/v1/forecast?latitude="+list.map(s=>s.la)+"&longitude="+list.map(s=>s.lo)+"&elevation="+list.map(()=>"nan")+"&hourly="+v+"&models="+m+"&forecast_days=5&timezone=America%2FSanto_Domingo";
 }
 async function load(force){
-  const id=++seq,list=cur<0?spots:[spots[cur]],key=s=>model+"|"+s.la+"|"+s.lo;
+  const id=++seq,list=cur<0?spots:spots.filter((s,i)=>i===cur||(s.g&&s.g===spots[cur].g)),key=s=>model+"|"+s.la+"|"+s.lo;
   const miss=list.filter(s=>force||!cache[key(s)]||Date.now()-cache[key(s)].at>36e5);
   if(miss.length){
     $("status").textContent="Chargement des prévisions…";
@@ -156,7 +169,7 @@ async function load(force){
   }
   if(id!==seq)return;
   const at=new Date(Math.min(...list.map(s=>cache[key(s)].at)));
-  $("status").textContent="Version 4. RRFS 13 km, chargé à "+at.toLocaleTimeString("fr-FR",{hour:"2-digit",minute:"2-digit"});
+  $("status").textContent="Version 5. RRFS 13 km, chargé à "+at.toLocaleTimeString("fr-FR",{hour:"2-digit",minute:"2-digit"});
   render(list.map(s=>({s,d:cache[key(s)].d})));
 }
 
@@ -167,9 +180,10 @@ let shown=[];
 const NF="system-ui,Roboto,sans-serif",dayName=(k,o)=>new Date(k+"T12:00:00Z").toLocaleDateString("fr-FR",{...o,timeZone:"UTC"});
 function render(items){
   $("out").replaceChildren();shown=[];
+  const grp=items.filter(o=>o.s.g);if(grp.length>1&&cur>=0)$("out").append(summary(grp));
   for(const{s,d}of items){
     const box=el("section");
-    box.append(el("h2","",s.n),el("div","soft",`Déco ${s.z} m. Sol du modèle à cet endroit : ${Math.round(d.zs)} m.`));
+    box.append(el("h2","",s.n),el("div","soft",(s.z==null?"Point sur la route vers Jimaní. ":`Déco ${s.z} m. `)+`Sol du modèle à cet endroit : ${Math.round(d.zs)} m.`));
     const cv=el("canvas"),zb=el("div","row zoom");zb.setAttribute("role","group");zb.setAttribute("aria-label","Zoom");
     cv.setAttribute("role","img");cv.setAttribute("aria-label","Thermiques à "+s.n+", détaillés sous le graphique");
     const rd=el("div","read soft","Écartez deux doigts pour zoomer. Touchez pour lire une heure."),g=el("div","days"),by={};
@@ -185,6 +199,36 @@ function render(items){
     cv.addEventListener("click",e=>{if(!it.moved)pick(it,e)});
   }
 }
+const n1=v=>v.toFixed(1).replace(".",",");
+function table(head,rows){
+  const w=el("div","tw"),t=el("table"),h=el("tr");head.forEach(x=>h.append(el("th","",x)));t.append(h);
+  rows.forEach(r=>{const q=el("tr");r.forEach((x,i)=>q.append(el(i?"td":"th","",x)));t.append(q)});w.append(t);return w;
+}
+/* résumé de la route : meilleur plafond et force de chaque jour, point par point */
+function summary(items){
+  const box=el("section"),days={};
+  items.forEach(({d},j)=>d.hs.forEach(o=>{const t=+o.s.slice(11,13);if(o.h&&t>=9&&t<=17)((days[o.s.slice(0,10)]??=[])[j]??=[]).push(o.h)}));
+  const rows=Object.entries(days).filter(([,v])=>v.length===items.length&&items.every((_,j)=>v[j]?.length>=7)).map(([k,v])=>[dayName(k,{weekday:"short",day:"numeric"}),...v.map(a=>{
+    const top=Math.max(...a.map(h=>h.top)),ok=top-a[0].zs>=300;return ok?`${r50(top)} m, ${n1(Math.max(...a.map(h=>h.w)))} m/s`:"rien"})]);
+  box.append(el("h2","","La Hoz : la route vers Jimaní"),el("div","soft","Meilleur plafond et force des thermiques de 9 h à 17 h, à chaque point."),table(["",...items.map(o=>o.s.n.replace("La Hoz","Point"))],rows));
+  return box;
+}
+/* contrôle : RRFS du jour du vol contre les traces GPS */
+async function check(){
+  const out=$("chk");out.textContent="Chargement…";
+  try{
+    const pts=[...DEF.filter(s=>s.g),OLD];
+    const a=await getJSON(urlFor(pts,"ncep_rrfs_north_america").replace("&forecast_days=5",`&start_date=${VOL}&end_date=${VOL}`));
+    const rows=a.map((r,i)=>{
+      const o=OBS[i]||{h:[13,14]},H=o.h.map(t=>hour(r.hourly,t,r.elevation)).filter(Boolean);
+      if(!H.length)return[pts[i].n,"–","pas de donnée","–","–","–"];
+      const top=Math.max(...H.map(h=>h.top)),w=Math.max(...H.map(h=>h.w)),v=windAt(H[0],Math.max(1000,H[0].zs+10));
+      return[pts[i].n,Math.round(r.elevation)+" m",top-H[0].zs<100?"rien":r50(top)+" m",o.max?r50(o.max)+" m":"–",n1(Math.max(0,w-SINK))+" m/s",o.up?n1(o.up)+" m/s":"–",Math.round(v.s)+" km/h"];
+    });
+    out.replaceChildren(table(["","Sol du modèle","Plafond RRFS","Plus haut en vol","Montée RRFS","Montée en vol (1 min)","Vent RRFS"],rows),
+      el("p","soft","Montée RRFS : force calculée moins 1,1 m/s de chute de la voile. « Plus haut en vol » est un minimum : on quitte parfois un thermique avant son sommet. En vol, la dérive en thermique indiquait en général 12 à 17 km/h d'est."));
+  }catch(e){out.textContent="Comparaison impossible : "+e.message}
+}
 function dayCard(name,ok,s){
   const c=el("div","day");c.append(el("b","",name));
   const u=ok.filter(o=>o.h.top-o.h.zs>=300);
@@ -193,7 +237,7 @@ function dayCard(name,ok,s){
     const b=u.reduce((a,o)=>o.h.top>a.h.top?o:a),w=Math.max(...u.map(o=>o.h.w)),dz=b.h.top-s.z;
     c.append(el("div","",u.length>1?`Créneau ${u[0].t} h à ${u[u.length-1].t} h`:`Créneau bref vers ${u[0].t} h`),
       el("div","",`Plafond ${r50(b.h.top)} m vers ${b.t} h`),
-      el("div","soft",dz>=0?`${r50(dz)} m au-dessus du déco`:"Sous l'altitude du déco"),
+      s.z==null?"":el("div","soft",dz>=0?`${r50(dz)} m au-dessus du déco`:"Sous l'altitude du déco"),
       el("div","",`Thermiques jusqu'à ${w.toFixed(1).replace(".",",")} m/s`),
       el("div","",u.some(o=>o.h.bl>o.h.lcl)?"Cumulus probables":"Thermiques bleus"));
   }
@@ -246,7 +290,7 @@ function gestures(it){
 function geo(it){
   const w=it.cv.clientWidth,h=it.cv.clientHeight,nar=w<560,a=it.a,b=it.b;
   const vis=it.d.hs.slice(Math.floor(a),Math.ceil(b)+1).map(o=>o.h).filter(Boolean);
-  const lo=Math.floor(it.d.zs/100)*100,hi=Math.ceil((Math.max(lo+800,it.s.z+200,...vis.map(x=>x.top))+200)/100)*100;
+  const lo=Math.floor(it.d.zs/100)*100,hi=Math.ceil((Math.max(lo+800,(it.s.z??0)+200,...vis.map(x=>x.top))+200)/100)*100;
   const L=nar?46:62,R=nar?50:82,T=34,B=62;
   return{w,h,nar,L,R,T,B,a,b,lo,hi,n:it.d.hs.length-1,ph:(w-L-R)/(b-a),bot:h-B,y:z=>T+(hi-z)/(hi-lo)*(h-T-B),x:t=>L+(t-a)/(b-a)*(w-L-R)};
 }
@@ -281,7 +325,7 @@ function draw(it){
   for(let z=G.lo;z<=G.hi;z+=zs){c.moveTo(G.L,G.y(z));c.lineTo(xe,G.y(z))}
   for(let t=t0;t<=G.b+1e-6;t+=ts){c.moveTo(G.x(t),G.T);c.lineTo(G.x(t),G.bot)}
   c.stroke();
-  c.lineWidth=1.8;c.strokeStyle="#ffcf33";c.beginPath();c.moveTo(G.L,G.y(s.z));c.lineTo(xe,G.y(s.z));c.stroke();c.setLineDash([]);
+  if(s.z!=null){c.lineWidth=1.8;c.strokeStyle="#ffcf33";c.beginPath();c.moveTo(G.L,G.y(s.z));c.lineTo(xe,G.y(s.z));c.stroke()}c.setLineDash([]);
   c.strokeStyle="#161616";c.lineWidth=1.3;c.lineJoin="round";
   const st=G.ph>=17?1:[3,6,12].find(q=>q*G.ph>=26)||24,side=st*G.ph>=44,k=Math.min(1,st*G.ph/25),zp=zs/(G.hi-G.lo)*(G.bot-G.T),num=side||(st===1&&zp>=32);
   c.font=(side?"600 12px ":"600 10px ")+NF;c.textBaseline="middle";
@@ -318,16 +362,17 @@ function pick(it,e){
   const G=geo(it),b=it.cv.getBoundingClientRect(),t=Math.round(G.a+(e.clientX-b.left-G.L)/G.ph);
   if(t<G.a-.5||t>G.b+.5||!it.d.hs[t])return;const o=it.d.hs[t],h=o.h;it.sel=t;draw(it);
   if(!h){it.rd.textContent="Pas de donnée à cette heure.";return}
-  const z=Math.max(it.s.z,h.zs+10),w=windAt(h,z),dir=["N","NE","E","SE","S","SO","O","NO"];
+  const z=Math.max(it.s.z??1000,h.zs+10),w=windAt(h,z),dir=["N","NE","E","SE","S","SO","O","NO"];
   it.rd.className="read";
   it.rd.textContent=`${dayName(o.s.slice(0,10),{weekday:"long",day:"numeric"})}, ${+o.s.slice(11,13)} h : `+(h.top>h.zs+100?`plafond ${r50(h.top)} m, thermiques ${h.w.toFixed(1).replace(".",",")} m/s, `:"pas de thermique exploitable, ")+
    `base des cumulus ${r50(h.lcl)} m. Vent à ${Math.round(z)} m : ${dir[Math.round(w.d/45)%8]} ${Math.round(w.s)} km/h.`+(h.rain>=0.1?` Pluie ${h.rain.toFixed(1).replace(".",",")} mm.`:"");
 }
 function buttons(){
   const mk=(txt,on,f)=>{const b=el("button","",txt);b.setAttribute("aria-pressed",on);b.onclick=f;return b};
-  $("spots").replaceChildren(...spots.map((s,i)=>mk(s.n,i===cur,()=>{cur=i;buttons();load()})),mk("Tous",cur<0,()=>{cur=-1;buttons();load()}));
+  $("spots").replaceChildren(...spots.map((s,i)=>s.g&&spots.findIndex(o=>o.g===s.g)!==i?null:mk(s.g||s.n,i===cur||!!(s.g&&spots[cur]?.g===s.g),()=>{cur=i;buttons();load()})).filter(Boolean),mk("Tous",cur<0,()=>{cur=-1;buttons();load()}));
   $("del").replaceChildren(...(spots.length>1?spots:[]).map((s,i)=>{const b=el("button","","Retirer "+s.n);b.onclick=()=>{spots=spots.filter((_,j)=>j!==i);store.set("tw-spots",spots);cur=0;buttons();load()};return b}));
 }
+$("chkb").onclick=check;
 $("reload").onclick=()=>load(true);
 $("add").addEventListener("submit",async e=>{
   e.preventDefault();
