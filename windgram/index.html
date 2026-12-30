@@ -34,14 +34,14 @@ canvas{display:block;width:100%;height:400px;touch-action:pan-y;-webkit-user-sel
 details{margin-top:16px;border-top:1px solid #ccd4dc;padding-top:10px}
 summary{cursor:pointer;min-height:44px;display:flex;align-items:center;font-weight:600}
 form{display:grid;gap:8px;max-width:460px}
-a{color:#16508c}
+a{color:#16508c}.btn{display:inline-flex;align-items:center;min-height:44px;border-radius:8px;border:1px solid #b8c2cc;background:var(--panel);color:var(--ink);padding:8px 12px;text-decoration:none}
 </style>
 </head>
 <body>
 <main>
 <h1>Thermiques en République dominicaine</h1>
 <div class="row" id="spots" role="group" aria-label="Site"></div>
-<div class="row" style="align-items:center"><button id="reload">Actualiser</button><div id="status" class="soft" role="status" style="flex:1"></div></div>
+<div class="row" style="align-items:center"><button id="reload">Actualiser</button><a class="btn" href="https://radar-met2.sna.gob.do/" target="_blank" rel="noopener">Radar pluie (IDAC)</a><div id="status" class="soft" role="status" style="flex:1"></div></div>
 <div id="out"></div>
 
 <div class="key">
@@ -49,7 +49,7 @@ a{color:#16508c}
 <span><i style="background:#000"></i>Sommet de la couche convective (BL top)</span>
 <span><i style="background:#ffb6c6"></i>Base des cumulus (CCL)</span>
 <span><i style="background:#fff;height:12px;border:1px solid #888"></i>Cumulus (Cu cloud)</span>
-<span><i style="background:linear-gradient(90deg,#78828e,#ffd63c);height:12px"></i>Bande du haut : soleil prévu, gris = couvert, jaune = ciel clair</span>
+<span><i style="background:linear-gradient(90deg,#78828e,#ffd63c);height:12px"></i>Bande du haut : soleil prévu par l'ECMWF, gris = couvert, jaune = ciel clair. Tout le reste vient du RRFS</span>
 <span><i style="background:repeating-linear-gradient(90deg,#e0a800 0 5px,transparent 5px 9px)"></i>Altitude du déco</span>
 <span>Barbules de vent en km/h : petite 5, grande 10, fanion 50</span>
 </div>
@@ -57,6 +57,11 @@ a{color:#16508c}
 <details><summary>Quel modèle a raison pour les nuages ?</summary>
 <p>Compare le soleil prévu la veille par chaque modèle au soleil réellement reçu au sol, mesuré par le satellite GOES-19, de 11 h à 16 h, sur tous vos sites.</p>
 <div class="row"><button id="skb">60 derniers jours</button><button id="skl">Depuis avril 2025, sans le RRFS</button></div><div id="sk" role="status" style="margin-top:10px"></div>
+</details>
+
+<details><summary>Quel modèle a raison pour la pluie ?</summary>
+<p>Compare la pluie prévue la veille par chaque modèle à la pluie estimée par le satellite GOES-19 (NOAA), de 11 h à 16 h, à moins de 6,5 km de chaque site.</p>
+<div class="row"><button id="rnb">60 derniers jours</button><button id="rnl">Depuis mai 2025, sans le RRFS</button></div><div id="rn" role="status" style="margin-top:10px"></div>
 </details>
 
 <details><summary>Contrôle : vols de La Hoz du 28 décembre</summary>
@@ -180,7 +185,7 @@ async function load(force){
   }
   if(id!==seq)return;
   const at=new Date(Math.min(...list.map(s=>cache[key(s)].at)));
-  $("status").textContent="Version 10. RRFS 13 km, chargé à "+at.toLocaleTimeString("fr-FR",{hour:"2-digit",minute:"2-digit"});
+  $("status").textContent="Version 11. RRFS 13 km, chargé à "+at.toLocaleTimeString("fr-FR",{hour:"2-digit",minute:"2-digit"});
   const items=list.map(s=>({s,d:cache[key(s)].d}));render(items);agree(items,id,force);
 }
 
@@ -325,7 +330,7 @@ async function agree(items,id,force){
     body.remove();
     /* soleil du meilleur modèle : bande sur le graphique et alerte si le RRFS est trop optimiste */
     shown.forEach(it=>{
-      const j=list.findIndex(s=>s===it.s||(s.g&&s.g===it.s.g));if(j<0)return;const s=list[j],e=es[j];it.sun={};
+      const j=list.findIndex(s=>s===it.s||(s.g&&s.g===it.s.g));if(j<0)return;const s=list[j],e=es[j];it.sun={};it.sunBy=e.h.ECMWF?"ECMWF":"autres";
       it.d.hs.forEach(o=>{const q=bestSun(s,n=>e.h[n]?.[o.s]??null);if(q)it.sun[o.s]=q.x});
       it.cards.forEach(({k,c,th})=>{const q=bestSun(s,n=>e.m[n]?.[k]?.sun??null);if(!q)return;
         c.append(el("div","",`Soleil prévu : ${Math.round(q.x*100)}\u00a0%`));
@@ -423,6 +428,53 @@ async function skill(long){
   }catch(e){out.textContent="Comparaison impossible : "+e.message}
   btns.forEach(b=>b.disabled=false);
 }
+/* --- quel modèle a raison pour la pluie : cumul prévu la veille contre satellite --- */
+const WET=.2;
+async function rainSkill(long){
+  const out=$("rn"),btns=[$("rnb"),$("rnl")],pc=x=>Math.round(x*100)+"\u00a0%";btns.forEach(b=>b.disabled=true);out.textContent="Chargement…";
+  try{
+    const R=await(await fetch("pluie.json",{cache:"no-cache"})).json(),M=long?MODELS.slice(1):MODELS;
+    const list=R.sites.map((q,i)=>({...q,i})),last=R.days[R.days.length-1],first=long?R.days[0]:dayAdd(last,-59);
+    const parts=[];for(let k=first;k<=last;k=dayAdd(k,90))parts.push([k,dayAdd(k,89)<last?dayAdd(k,89):last]);
+    let done=0;const total=parts.length*M.length,V="precipitation_previous_day1";
+    const at="latitude="+list.map(q=>q.la)+"&longitude="+list.map(q=>q.lo);
+    const mods=await Promise.all(M.map(async([n,...ids])=>{
+      const acc=list.map(()=>({}));
+      for(const[a,b]of parts){
+        for(const id of ids){
+          try{(await getJSON("https://previous-runs-api.open-meteo.com/v1/forecast?"+at+"&hourly="+V+"&models="+id+`&start_date=${a}&end_date=${b}&timezone=America%2FSanto_Domingo`,3)).forEach((r,i)=>{
+            const by={};r.hourly.time.forEach((x,j)=>{const t=+x.slice(11,13),v=r.hourly[V]?.[j];if(t<12||t>16||v==null)return;const q=by[x.slice(0,10)]??=[0,0];q[0]+=v;q[1]++});
+            for(const k in by)if(by[k][1]===5)acc[i][k]??=by[k][0]})}catch{}
+          if(Object.keys(acc[0]).filter(k=>k>=a&&k<=b).length>=60*(parts.length>1&&b!==last?1:0)&&Object.keys(acc[0]).some(k=>k>=a&&k<=b))break;
+        }
+        out.textContent=`Chargement… ${Math.round(++done/total*100)}\u00a0%`;
+      }
+      return{n,d:acc};
+    }));
+    const days=R.days.filter(k=>k>=first),need=days.length*.5,live=mods.filter(m=>Object.keys(m.d[0]).filter(k=>k>=first).length>=need),dead=mods.filter(m=>!live.includes(m)).map(m=>m.n);
+    if(!live.length)throw Error("aucune ancienne prévision reçue");
+    const C=[];days.forEach(k=>{const j=R.days.indexOf(k);list.forEach((q,i)=>{const o=R.mm[i][j];if(o!=null&&live.every(m=>m.d[i][k]!=null))C.push({k,i,o,w:o>=WET})})});
+    if(!C.length)throw Error("aucun jour commun");
+    const wet=C.filter(c=>c.w).length;
+    /* succès, fausses alertes et note = succès / (succès + ratés + fausses alertes) */
+    const sc=(m,th,A=C)=>{let h=0,f=0,w=0;for(const c of A){if(c.w)w++;if(m.d[c.i][c.k]>=th)c.w?h++:f++}return{h,f,w,s:w+f?h/(w+f):0}};
+    const TH=[.1,.2,.3,.5,.8,1,1.5,2,3,4,5,7,10],res=live.map(m=>{const t=TH.map(th=>({th,...sc(m,th)})).reduce((a,b)=>b.s>a.s?b:a);return{m,n:m.n,one:sc(m,1),t}}).sort((a,b)=>b.t.s-a.t.s);
+    /* tirages au sort de semaines entières : l'avance du premier résiste-t-elle ? */
+    const wk={};C.forEach(c=>(wk[Math.floor(Date.parse(c.k)/6048e5)]??=[]).push(c));const W=Object.values(wk);
+    const beats=(a,b)=>{let n=0,z=1;const rnd=()=>(z=z*16807%2147483647)/2147483647;for(let q=0;q<300;q++){const A=[];for(let j=0;j<W.length;j++)A.push(...W[Math.floor(rnd()*W.length)]);if(sc(a.m,a.t.th,A).s>sc(b.m,b.t.th,A).s)n++}return n/300};
+    const fr=k=>dayName(k,{day:"numeric",month:"short",year:"numeric"}),nw=[...new Set(C.map(c=>c.k))].length;
+    let msg=`Du ${fr(C[0].k)} au ${fr(C[C.length-1].k)} : ${nw} jours communs, ${wet} journées de pluie sur ${C.length}, tous sites confondus. `;
+    if(wet<15)msg+="Trop peu de pluie pour classer les modèles.";
+    else if(res.length>1){const p=beats(res[0],res[1]);msg+=p>=.95?`${res[0].n} est nettement le plus juste.`:`${res[0].n} arrive en tête, mais l'écart avec ${res[1].n} est trop faible pour conclure.`}
+    const mm=x=>String(x).replace(".",",")+" mm";
+    const box=[el("p","",msg),el("h2","","Si on retient 1 mm annoncé"),table(["","Pluies annoncées","Fausses alertes"],res.map(x=>[x.n,`${x.one.h} sur ${x.one.w}`,String(x.one.f)])),
+      el("h2","","Au meilleur seuil de chaque modèle"),table(["","Seuil","Pluies annoncées","Fausses alertes","Note"],res.map(x=>[x.n,mm(x.t.th),`${x.t.h} sur ${x.t.w}`,String(x.t.f),pc(x.t.s)])),
+      el("h2","","Note par site"),table(["",...list.map(q=>q.n)],[...res.map(x=>[x.n,...list.map((_,i)=>pc(sc(x.m,x.t.th,C.filter(c=>c.i===i)).s))]),["Jours de pluie",...list.map((_,i)=>String(C.filter(c=>c.i===i&&c.w).length))]]),
+      el("p","soft",`Note : 100 % = toutes les pluies annoncées, sans fausse alerte. Jour de pluie : au moins ${mm(WET)} en moyenne autour du site. Le satellite déduit la pluie du sommet des nuages : il rate des petites averses, donc certaines « fausses alertes » étaient peut-être de vraies averses. Pluie observée jusqu'au ${fr(last)}.`+(dead.length?" Pas assez d'anciennes prévisions : "+dead.join(", ")+".":""))];
+    out.replaceChildren(...box);
+  }catch(e){out.textContent="Comparaison impossible : "+e.message}
+  btns.forEach(b=>b.disabled=false);
+}
 /* contrôle : RRFS du jour du vol contre les traces GPS */
 async function check(){
   const out=$("chk");out.textContent="Chargement…";
@@ -501,7 +553,7 @@ function geo(it){
   const w=it.cv.clientWidth,h=it.cv.clientHeight,nar=w<560,a=it.a,b=it.b;
   const vis=it.d.hs.slice(Math.floor(a),Math.ceil(b)+1).map(o=>o.h).filter(Boolean);
   const lo=Math.floor(it.d.zs/100)*100,hi=Math.ceil((Math.max(lo+800,(it.s.z??0)+200,...vis.map(x=>x.top))+200)/100)*100;
-  const L=nar?46:62,R=nar?50:82,T=50,B=62;
+  const L=nar?46:62,R=nar?50:82,T=54,B=62;
   return{w,h,nar,L,R,T,B,a,b,lo,hi,n:it.d.hs.length-1,ph:(w-L-R)/(b-a),bot:h-B,y:z=>T+(hi-z)/(hi-lo)*(h-T-B),x:t=>L+(t-a)/(b-a)*(w-L-R)};
 }
 function barb(c,x,y,w,k){
@@ -553,7 +605,7 @@ function draw(it){
       c.fillStyle=`rgb(${m(120,255)},${m(130,214)},${m(142,60)})`;c.fillRect(x,G.T-19,G.ph+.5,15);
       if(G.ph>=22){c.fillStyle=q<.35?"#fff":"#111";c.font="600 11px "+NF;c.textAlign="center";c.textBaseline="middle";c.fillText(String(Math.round(v*100)),x+G.ph/2,G.T-11)}
     }
-    c.restore();c.fillStyle="#111";c.font="12px "+NF;c.textAlign="right";c.textBaseline="middle";c.fillText("Soleil",G.L-5,G.T-11);
+    c.restore();c.fillStyle="#111";c.textAlign="right";c.textBaseline="middle";c.font="11px "+NF;c.fillText("Soleil",G.L-4,G.T-21);c.font="600 10px "+NF;c.fillText(it.sunBy,G.L-4,G.T-11);
   }
   c.save();c.beginPath();c.rect(G.L,G.T,xe-G.L,G.bot-G.T+4);c.clip();
   if(it.sel!=null){const x=G.x(it.sel);c.strokeStyle="rgba(120,30,30,.85)";c.lineWidth=4;c.beginPath();c.moveTo(x,G.T);c.lineTo(x,G.bot);c.stroke()}
@@ -569,8 +621,8 @@ function draw(it){
     if(c.measureText(lab).width<b-a+4)c.fillText(lab,(a+b)/2,yb+14);
     if(t>G.a){c.beginPath();c.moveTo(a,yb);c.lineTo(a,yb+7);c.stroke()}}
   c.font="12px "+NF;c.fillText("Heure locale (UTC-4)",(G.L+xe)/2,yb+32);
-  c.font="600 14px "+NF;c.fillText(G.nar?s.n+" : thermiques":s.n+" : vitesse verticale des thermiques",(G.L+xe)/2,14);
-  c.textAlign="left";c.fillText("RRFS",4,14);
+  c.font="600 14px "+NF;c.fillText(G.nar?s.n+" : thermiques (RRFS)":s.n+" : vitesse verticale des thermiques (RRFS)",(G.L+xe)/2,14);
+  c.textAlign="left";
   const v=(t,x)=>{c.save();c.translate(x,(G.T+G.bot)/2);c.rotate(-Math.PI/2);c.textAlign="center";c.font="12px "+NF;c.fillText(t,0,0);c.restore()};
   if(!G.nar)v("Altitude (m)",8);v("Thermique (m/s)",xe+(G.nar?8:13));
   const n=COL.length,H=(G.bot-G.T)/n,bx=xe+(G.nar?16:24),bw=G.nar?12:18;
@@ -593,7 +645,7 @@ function buttons(){
   $("spots").replaceChildren(...spots.map((s,i)=>s.g&&spots.findIndex(o=>o.g===s.g)!==i?null:mk(s.g||s.n,i===cur||!!(s.g&&spots[cur]?.g===s.g),()=>{cur=i;buttons();load()})).filter(Boolean),mk("Tous",cur<0,()=>{cur=-1;buttons();load()}));
   $("del").replaceChildren(...(spots.length>1?spots:[]).map((s,i)=>{const b=el("button","","Retirer "+s.n);b.onclick=()=>{spots=spots.filter((_,j)=>j!==i);store.set("tw-spots",spots);cur=0;buttons();load()};return b}));
 }
-$("chkb").onclick=check;$("skb").onclick=()=>skill(false);$("skl").onclick=()=>skill(true);
+$("rnb").onclick=()=>rainSkill(false);$("rnl").onclick=()=>rainSkill(true);$("chkb").onclick=check;$("skb").onclick=()=>skill(false);$("skl").onclick=()=>skill(true);
 $("reload").onclick=()=>load(true);
 $("add").addEventListener("submit",async e=>{
   e.preventDefault();
