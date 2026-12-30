@@ -185,7 +185,7 @@ async function load(force){
   }
   if(id!==seq)return;
   const at=new Date(Math.min(...list.map(s=>cache[key(s)].at)));
-  $("status").textContent="Version 11. RRFS 13 km, chargé à "+at.toLocaleTimeString("fr-FR",{hour:"2-digit",minute:"2-digit"});
+  $("status").textContent="Version 12. RRFS 13 km, chargé à "+at.toLocaleTimeString("fr-FR",{hour:"2-digit",minute:"2-digit"});
   const items=list.map(s=>({s,d:cache[key(s)].d}));render(items);agree(items,id,force);
 }
 
@@ -430,6 +430,8 @@ async function skill(long){
 }
 /* --- quel modèle a raison pour la pluie : cumul prévu la veille contre satellite --- */
 const WET=.2;
+/* seuil d'alerte de chaque modèle, tiré de la comparaison de mai 2025 à décembre 2026 */
+const RAIN={GFS:1.5,GEM:2,ICON:1,ECMWF:3};
 async function rainSkill(long){
   const out=$("rn"),btns=[$("rnb"),$("rnl")],pc=x=>Math.round(x*100)+"\u00a0%";btns.forEach(b=>b.disabled=true);out.textContent="Chargement…";
   try{
@@ -467,7 +469,17 @@ async function rainSkill(long){
     if(wet<15)msg+="Trop peu de pluie pour classer les modèles.";
     else if(res.length>1){const p=beats(res[0],res[1]);msg+=p>=.95?`${res[0].n} est nettement le plus juste.`:`${res[0].n} arrive en tête, mais l'écart avec ${res[1].n} est trop faible pour conclure.`}
     const mm=x=>String(x).replace(".",",")+" mm";
-    const box=[el("p","",msg),el("h2","","Si on retient 1 mm annoncé"),table(["","Pluies annoncées","Fausses alertes"],res.map(x=>[x.n,`${x.one.h} sur ${x.one.w}`,String(x.one.f)])),
+    /* risque : fréquence réelle de la pluie selon le nombre de modèles qui l'annoncent */
+    const RK=Object.keys(RAIN),vm=RK.map(n=>live.find(m=>m.n===n)),votes=[];
+    if(long&&vm.every(Boolean)){
+      C.forEach(c=>c.v=vm.reduce((q,m,j)=>q+(m.d[c.i][c.k]>=RAIN[RK[j]]?1:0),0));
+      const dry=c=>[11,12,1,2,3].includes(+c.k.slice(5,7)),cell=f=>[0,1,2,3,4].map(v=>{const a=C.filter(c=>c.v===v&&f(c)),w=a.filter(c=>c.w).length;return a.length?`${pc(w/a.length)} (${w}/${a.length})`:"–"});
+      const T3=[cell(()=>true),cell(dry),cell(c=>!dry(c))],raw=i=>[0,1,2,3,4].map(v=>{const a=C.filter(c=>c.v===v&&c.i===i);return a.length?a.filter(c=>c.w).length+"/"+a.length:"–"});
+      const alt=[1,2,3,4].map(v=>{let h=0,f=0;C.forEach(c=>{if(c.v>=v)c.w?h++:f++});return[`${v} modèle${v>1?"s":""} ou plus`,`${h} sur ${wet}`,String(f),pc(h/(wet+f))]});
+      votes.push(el("h2","","Risque de pluie"),el("div","soft","Part des jours où il a vraiment plu, selon le nombre de modèles qui l'annonçaient la veille ("+RK.map(n=>n+" "+String(RAIN[n]).replace(".",",")+" mm").join(", ")+")."),
+        table(["Modèles","Tous les jours","Nov. à mars","Avril à oct."],[0,1,2,3,4].map(v=>[v+" sur 4",...T3.map(t=>t[v])])),el("h2","","Jours de pluie par site"),el("div","soft","Selon le nombre de modèles qui l'annonçaient : jours de pluie / jours prévus ainsi."),table(["",..."01234"],list.map((q,i)=>[q.n,...raw(i)])),el("h2","","Alerte par vote"),table(["","Pluies annoncées","Fausses alertes","Note"],alt));
+    }
+    const box=[el("p","",msg),...votes,el("h2","","Si on retient 1 mm annoncé"),table(["","Pluies annoncées","Fausses alertes"],res.map(x=>[x.n,`${x.one.h} sur ${x.one.w}`,String(x.one.f)])),
       el("h2","","Au meilleur seuil de chaque modèle"),table(["","Seuil","Pluies annoncées","Fausses alertes","Note"],res.map(x=>[x.n,mm(x.t.th),`${x.t.h} sur ${x.t.w}`,String(x.t.f),pc(x.t.s)])),
       el("h2","","Note par site"),table(["",...list.map(q=>q.n)],[...res.map(x=>[x.n,...list.map((_,i)=>pc(sc(x.m,x.t.th,C.filter(c=>c.i===i)).s))]),["Jours de pluie",...list.map((_,i)=>String(C.filter(c=>c.i===i&&c.w).length))]]),
       el("p","soft",`Note : 100 % = toutes les pluies annoncées, sans fausse alerte. Jour de pluie : au moins ${mm(WET)} en moyenne autour du site. Le satellite déduit la pluie du sommet des nuages : il rate des petites averses, donc certaines « fausses alertes » étaient peut-être de vraies averses. Pluie observée jusqu'au ${fr(last)}.`+(dead.length?" Pas assez d'anciennes prévisions : "+dead.join(", ")+".":""))];
