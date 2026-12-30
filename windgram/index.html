@@ -28,6 +28,9 @@ canvas{display:block;width:100%;height:400px;touch-action:pan-y;-webkit-user-sel
 .key{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:14px;margin:8px 0}
 .key i{display:inline-block;width:22px;height:4px;vertical-align:middle;margin-right:5px}
 .tw{overflow-x:auto}table{border-collapse:collapse;font-size:14px}th,td{border-bottom:1px solid #ccd4dc;padding:7px 10px 7px 0;text-align:left}
+.v0,.v1,.v2{display:inline-block;border-radius:6px;padding:2px 8px;font-weight:600;color:#111}
+.v0{background:#f6c4bf}.v1{background:#ffe7a3}.v2{background:#bfe6c4}
+.agr details{margin:0;padding:4px 0}.agr summary{font-weight:400;gap:8px;flex-wrap:wrap}.agr summary b{min-width:92px}
 details{margin-top:16px;border-top:1px solid #ccd4dc;padding-top:10px}
 summary{cursor:pointer;min-height:44px;display:flex;align-items:center;font-weight:600}
 form{display:grid;gap:8px;max-width:460px}
@@ -69,8 +72,9 @@ a{color:#16508c}
 <p>Touchez le graphique pour lire une heure précise. Écartez deux doigts pour zoomer, glissez un doigt sur le côté pour avancer dans le temps, ou choisissez directement un jour. Le haut du graphique s'arrête un peu au-dessus du plafond utilisable.</p>
 <p>La force du thermique est calculée à partir du chauffage du sol et de l'épaisseur de la couche convective donnés par le modèle. Le plafond utilisable est la hauteur où l'air monte encore à 1,1 m/s, soit à peu près le taux de chute d'un parapente, sans dépasser la base des nuages. C'est la même famille de méthode que XC Skies, mais pas sa formule exacte : les chiffres peuvent différer.</p>
 <p>Le RRFS est lu sur un relief lissé à 13 km. Brises locales, effets de vallée et thermiques de pente sont donc mal vus.</p>
+<p>L'accord des modèles compare cinq modèles : RRFS et GFS (États-Unis), ECMWF (Europe), ICON (Allemagne) et GEM (Canada). La base y est calculée simplement, avec la température et l'humidité au sol : elle peut différer de la ligne rose du graphique. S'ils sont en désaccord, la prévision est peu sûre.</p>
 <p>C'est une estimation, pas une prévision aéronautique officielle. Observez toujours les conditions sur place.</p>
-<p>Données : <a href="https://open-meteo.com/">Open-Meteo.com</a>, modèle RRFS de la NOAA.</p>
+<p>Données : <a href="https://open-meteo.com/">Open-Meteo.com</a>, modèles de la NOAA, de l'ECMWF, du DWD et du service météo canadien.</p>
 </details>
 </main>
 <script>
@@ -133,9 +137,9 @@ function build(r){
 function slopes(y){return y.map((v,i)=>{const a=y[i-1],b=y[i+1];if(v==null||a==null||b==null)return 0;const p=v-a,q=b-v;return p*q<=0?0:2*p*q/(p+q)})}
 
 /* --- données --- */
-async function getJSON(u){
+async function getJSON(u,tries=4){
   let err;
-  for(let k=0;k<4;k++){
+  for(let k=0;k<tries;k++){
     if(k)await new Promise(r=>setTimeout(r,900*k));
     const ac=new AbortController(),to=setTimeout(()=>ac.abort(),25000);
     try{
@@ -169,8 +173,8 @@ async function load(force){
   }
   if(id!==seq)return;
   const at=new Date(Math.min(...list.map(s=>cache[key(s)].at)));
-  $("status").textContent="Version 5. RRFS 13 km, chargé à "+at.toLocaleTimeString("fr-FR",{hour:"2-digit",minute:"2-digit"});
-  render(list.map(s=>({s,d:cache[key(s)].d})));
+  $("status").textContent="Version 6. RRFS 13 km, chargé à "+at.toLocaleTimeString("fr-FR",{hour:"2-digit",minute:"2-digit"});
+  const items=list.map(s=>({s,d:cache[key(s)].d}));render(items);agree(items,id,force);
 }
 
 /* --- affichage --- */
@@ -212,6 +216,100 @@ function summary(items){
     const top=Math.max(...a.map(h=>h.top)),ok=top-a[0].zs>=300;return ok?`${r50(top)} m, ${n1(Math.max(...a.map(h=>h.w)))} m/s`:"rien"})]);
   box.append(el("h2","","La Hoz : la route vers Jimaní"),el("div","soft","Meilleur plafond et force des thermiques de 9 h à 17 h, à chaque point."),table(["",...items.map(o=>o.s.n.replace("La Hoz","Point"))],rows));
   return box;
+}
+/* --- accord des modèles : cinq modèles, de 11 h à 16 h --- */
+const MODELS=[["RRFS","ncep_rrfs_north_america"],["ECMWF","ecmwf_ifs","ecmwf_ifs025"],["GFS","gfs_global","gfs_seamless"],["ICON","icon_global","icon_seamless"],["GEM","gem_global","gem_seamless"]];
+const ALEV=[1000,925,900,850,800,700],VERD=["Mauvais","Moyen","Bon"],DIR=["N","NE","E","SE","S","SO","O","NO"];
+let acache={};
+function agreeURL(list,m){
+  const v=["temperature_2m","dew_point_2m","precipitation","cloud_cover_low","wind_speed_10m","wind_direction_10m"];
+  for(const p of ALEV)for(const k of["geopotential_height","wind_speed","wind_direction"])v.push(`${k}_${p}hPa`);
+  return"https://api.open-meteo.com/v1/forecast?latitude="+list.map(s=>s.la)+"&longitude="+list.map(s=>s.lo)+"&elevation="+list.map(()=>"nan")+"&hourly="+v+"&models="+m+"&forecast_days=7&timezone=America%2FSanto_Domingo";
+}
+function agreeDays(r,s){
+  const h=r.hourly,by={},zs=r.elevation,ok=Number.isFinite(zs),ref=s.z??1200;
+  h.time.forEach((x,i)=>{
+    const t=+x.slice(11,13);if(t<11||t>16)return;
+    const g=k=>h[k]?.[i]??null,T=g("temperature_2m"),Td=g("dew_point_2m");if(T==null)return;
+    const up=ALEV.map(p=>({z:g(`geopotential_height_${p}hPa`),ws:g(`wind_speed_${p}hPa`),wd:g(`wind_direction_${p}hPa`)})).filter(w=>w.z!=null&&w.ws!=null&&w.wd!=null&&(!ok||w.z>zs+20));
+    const lo=g("wind_speed_10m")!=null&&g("wind_direction_10m")!=null&&ok?[{z:zs+10,ws:g("wind_speed_10m"),wd:g("wind_direction_10m")}]:[];
+    const W=[...lo,...up];
+    (by[x.slice(0,10)]??=[]).push({w:W.length?windAt({W},Math.max(ref,W[0].z)):null,up:up.length>0,rain:g("precipitation"),cl:g("cloud_cover_low"),base:ok&&Td!=null?zs+Math.max(0,125*(T-Td)):null});
+  });
+  const out={};
+  for(const k in by){
+    const a=by[k];if(a.length<5)continue;
+    const ws=a.map(o=>o.w).filter(Boolean),cl=a.map(o=>o.cl).filter(v=>v!=null),ra=a.map(o=>o.rain).filter(v=>v!=null),ba=a.map(o=>o.base).filter(v=>v!=null);
+    if(!ws.length||!ra.length)continue;
+    const o={w:ws.reduce((x,y)=>y.s>x.s?y:x),up:a.some(q=>q.up),rain:ra.reduce((x,y)=>x+y,0),cl:cl.length?cl.reduce((x,y)=>x+y,0)/cl.length:null,base:ba.length?Math.max(...ba):null};
+    let v=2;const why=[],hit=(n,t)=>{v=Math.min(v,n);why.push(t)};
+    if(o.w.s>28)hit(0,"trop de vent");else if(o.w.s>20)hit(1,"vent soutenu");
+    if(o.rain>=1)hit(0,"pluie");else if(o.rain>=0.2)hit(1,"averses possibles");
+    if(o.cl!=null){if(o.cl>=85)hit(0,"ciel bouché");else if(o.cl>=60)hit(1,"très nuageux");else if(o.cl<5)hit(1,"peu ou pas de nuages")}
+    if(o.base!=null&&s.z!=null){if(o.base<s.z+100)hit(0,"base trop basse");else if(o.base<s.z+400)hit(1,"base basse")}
+    out[k]={...o,v,why};
+  }
+  return out;
+}
+async function agreeLoad(list,force){
+  const key=s=>s.la+"|"+s.lo,miss=list.filter(s=>force||!acache[key(s)]||Date.now()-acache[key(s)].at>36e5);
+  if(miss.length){
+    const res=await Promise.all(MODELS.map(async([n,...ids])=>{
+      let last=null;
+      for(const id of ids){
+        try{
+          const a=(await getJSON(agreeURL(miss,id),2)).map((r,i)=>agreeDays(r,miss[i]));
+          if(!a.some(d=>Object.keys(d).length))continue;
+          last??=a;if(a.some(d=>Object.values(d).some(o=>o.up)))return a;
+        }catch{}
+      }
+      return last;
+    }));
+    if(!res.some(Boolean))throw Error("aucun modèle n'a répondu");
+    miss.forEach((s,i)=>{const m={};MODELS.forEach(([n],j)=>m[n]=res[j]?res[j][i]:null);acache[key(s)]={at:res.every(Boolean)?Date.now():Date.now()-33e5,m}});
+  }
+  return list.map(s=>acache[key(s)].m);
+}
+/* avis commun : médiane des avis, et écart entre le plus et le moins favorable */
+function verdict(m,k){
+  const v=MODELS.map(([n])=>m[n]?.[k]?.v).filter(x=>x!=null).sort();if(v.length<2)return null;
+  const gap=v[v.length-1]-v[0],md=v[Math.floor((v.length-1)/2)];
+  return{v:gap>1?Math.min(md,1):md,n:v.length,gap};
+}
+const accord=o=>["d'accord","assez d'accord","en désaccord"][o.gap];
+const daysOf=ms=>[...new Set(ms.flatMap(m=>Object.values(m).flatMap(d=>d?Object.keys(d):[])))].sort();
+const tag=v=>el("span","v"+v,VERD[v]);
+function agreeSite(box,s,m){
+  for(const k of daysOf([m])){
+    const o=verdict(m,k);if(!o)continue;
+    const d=el("details"),q=el("summary");
+    q.append(el("b","",dayName(k,{weekday:"short",day:"numeric",month:"short"})),tag(o.v),el("span","soft",`${o.n} modèles ${accord(o)}`));
+    const t=table(["","Vent au déco","Nuages bas","Pluie","Base estimée","Avis"],MODELS.map(([n])=>{
+      const x=m[n]?.[k];if(!x)return[n,m[n]?"pas encore":"indisponible","–","–","–","–"];
+      return[n,`${DIR[Math.round(x.w.d/45)%8]} ${Math.round(x.w.s)} km/h`+(x.up?"":" (au sol)"),x.cl==null?"–":Math.round(x.cl)+" %",n1(x.rain)+" mm",x.base==null?"–":r50(x.base)+" m",VERD[x.v]+(x.why.length?" : "+x.why.join(", "):"")];
+    }));
+    d.append(q,t);box.append(d);
+  }
+}
+function agreeAll(box,list,ms){
+  const w=table(["",...list.map(s=>s.g||s.n)],daysOf(ms).map(k=>[dayName(k,{weekday:"short",day:"numeric"}),...list.map((s,i)=>{const o=verdict(ms[i],k);return o?o.v+"|"+accord(o):"–"})]));
+  w.querySelectorAll("td").forEach(c=>{const[a,b]=c.textContent.split("|");if(b)c.replaceChildren(tag(+a),el("div","soft",b))});
+  box.append(w);
+}
+async function agree(items,id,force){
+  let list=items.map(o=>o.s);
+  /* une route à plusieurs points est jugée sur son point du milieu */
+  list=list.filter(s=>{if(!s.g)return true;const g=list.filter(o=>o.g===s.g);return g[Math.floor(g.length/2)]===s});
+  const box=el("section","agr"),body=el("div","soft","Chargement des cinq modèles…");
+  box.append(el("h2","","Accord des modèles"),el("div","soft","De 11 h à 16 h. "+(cur<0?"Avis de la majorité pour chaque site.":"Touchez un jour pour voir chaque modèle.")+(list.some(s=>s.g)?" La Hoz : point 2, vent à 1 200 m.":"")),body);
+  const sum=$("out").querySelector("section");
+  if(cur<0)$("out").prepend(box);else if(items.length>1&&sum)sum.after(box);else $("out").append(box);
+  try{
+    const ms=await agreeLoad(list,force);if(id!==seq)return;
+    body.remove();
+    if(cur<0)agreeAll(box,list,ms);else list.forEach((s,i)=>agreeSite(box,s,ms[i]));
+    box.append(el("p","soft","Bon : vent de 20 km/h au plus, sans pluie, avec quelques nuages. Mauvais : plus de 28 km/h (15 nœuds), 1 mm de pluie, ciel bouché ou base trop basse. Cet avis ne juge pas la force des thermiques : regardez aussi le graphique. Si les modèles se contredisent franchement, l'avis est « Moyen » au mieux."));
+  }catch(e){if(id===seq)body.textContent="Comparaison impossible pour le moment ("+e.message+"). Touchez Actualiser."}
 }
 /* contrôle : RRFS du jour du vol contre les traces GPS */
 async function check(){
