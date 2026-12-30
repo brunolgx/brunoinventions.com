@@ -84,6 +84,7 @@ a{color:#16508c}.btn{display:inline-flex;align-items:center;min-height:44px;bord
 <p>La force du thermique est calculée à partir du chauffage du sol et de l'épaisseur de la couche convective donnés par le modèle. Le plafond utilisable est la hauteur où l'air monte encore à 1,1 m/s, soit à peu près le taux de chute d'un parapente, sans dépasser la base des nuages. C'est la même famille de méthode que XC Skies, mais pas sa formule exacte : les chiffres peuvent différer.</p>
 <p>Le RRFS est lu sur un relief lissé à 13 km. Brises locales, effets de vallée et thermiques de pente sont donc mal vus.</p>
 <p>L'accord des modèles compare cinq modèles : RRFS et GFS (États-Unis), ECMWF (Europe), ICON (Allemagne) et GEM (Canada). La base y est calculée simplement, avec la température et l'humidité au sol : elle peut différer de la ligne rose du graphique. S'ils sont en désaccord, la prévision est peu sûre.</p>
+<p>Le risque de pluie compte combien de modèles dépassent leur seuil d'alerte (GFS 1,5 mm, GEM 2 mm, ICON 1 mm, ECMWF 3 mm, de 11 h à 16 h), puis donne la part des jours où il a vraiment plu dans ce cas, d'après 592 jours de satellite. Il a été calculé sur les prévisions de la veille : au-delà, il est moins sûr. Les petites averses peuvent échapper au satellite.</p>
 <p>Le graphique vient du RRFS, sauf la bande « Soleil ». Les nuages sont jugés avec l'ECMWF seul : d'après le satellite, d'avril 2025 à décembre 2026, aucun modèle ne fait nettement mieux sur aucun des quatre sites. Il n'annonce pourtant la veille que 4 jours couverts sur 10.</p>
 <p>C'est une estimation, pas une prévision aéronautique officielle. Observez toujours les conditions sur place.</p>
 <p>Données : <a href="https://open-meteo.com/">Open-Meteo.com</a>, modèles de la NOAA, de l'ECMWF, du DWD et du service météo canadien.</p>
@@ -185,7 +186,7 @@ async function load(force){
   }
   if(id!==seq)return;
   const at=new Date(Math.min(...list.map(s=>cache[key(s)].at)));
-  $("status").textContent="Version 12. RRFS 13 km, chargé à "+at.toLocaleTimeString("fr-FR",{hour:"2-digit",minute:"2-digit"});
+  $("status").textContent="Version 13. RRFS 13 km, chargé à "+at.toLocaleTimeString("fr-FR",{hour:"2-digit",minute:"2-digit"});
   const items=list.map(s=>({s,d:cache[key(s)].d}));render(items);agree(items,id,force);
 }
 
@@ -239,6 +240,7 @@ function bestSun(s,get){
   const f=l=>l.map(n=>[n,get(n)]).filter(x=>x[1]!=null),a=f(cloudOf(s)),b=a.length?a:f(MODELS.map(m=>m[0]));
   return b.length?{x:b.reduce((q,y)=>q+y[1],0)/b.length,n:b.map(y=>y[0])}:null;
 }
+const dry=o=>o.c===0?"aucun modèle":`${o.c} modèle${o.c>1?"s":""} sur ${o.n}`;
 const names=a=>a.length<2?a[0]:a.slice(0,-1).join(", ")+" et "+a[a.length-1];
 let acache={};
 function agreeURL(list,m){
@@ -254,7 +256,7 @@ function agreeDays(r,s){
     const up=ALEV.map(p=>({z:g(`geopotential_height_${p}hPa`),ws:g(`wind_speed_${p}hPa`),wd:g(`wind_direction_${p}hPa`)})).filter(w=>w.z!=null&&w.ws!=null&&w.wd!=null&&(!ok||w.z>zs+20));
     const lo=g("wind_speed_10m")!=null&&g("wind_direction_10m")!=null&&ok?[{z:zs+10,ws:g("wind_speed_10m"),wd:g("wind_direction_10m")}]:[];
     const W=[...lo,...up];
-    (by[x.slice(0,10)]??=[]).push({w:W.length?windAt({W},Math.max(ref,W[0].z)):null,up:up.length>0,rain:g("precipitation"),base:ok&&Td!=null?zs+Math.max(0,125*(T-Td)):null});
+    (by[x.slice(0,10)]??=[]).push({w:W.length?windAt({W},Math.max(ref,W[0].z)):null,up:up.length>0,rain:t>11?g("precipitation"):null,base:ok&&Td!=null?zs+Math.max(0,125*(T-Td)):null});
   });
   const out={},sun=sunDays(r,"shortwave_radiation",s),hs={};
   (h.shortwave_radiation||[]).forEach((v,i)=>{const x=h.time[i],c=clearSky(x.slice(0,10),+x.slice(11,13),s.la,s.lo);if(v!=null&&c>120)hs[x]=Math.min(1,v/c)});
@@ -265,7 +267,6 @@ function agreeDays(r,s){
     const o={w:ws.reduce((x,y)=>y.s>x.s?y:x),up:a.some(q=>q.up),rain:ra.reduce((x,y)=>x+y,0),sun:sun[k]??null,base:ba.length?Math.max(...ba):null};
     let v=2;const why=[],hit=(n,t)=>{v=Math.min(v,n);why.push(t)};
     if(o.w.s>28)hit(0,"trop de vent");else if(o.w.s>20)hit(1,"vent soutenu");
-    if(o.rain>=1)hit(0,"pluie");else if(o.rain>=0.2)hit(1,"averses possibles");
     if(o.base!=null&&s.z!=null){if(o.base<s.z+100)hit(0,"base trop basse");else if(o.base<s.z+400)hit(1,"base basse")}
     out[k]={...o,v,why};
   }
@@ -290,30 +291,44 @@ async function agreeLoad(list,force){
   }
   return list.map(s=>acache[key(s)]);
 }
-/* avis commun : vent, pluie et base jugés par la médiane des modèles, nuages par les plus justes du site */
-function verdict(m,k,s){
+/* risque de pluie : fréquence réellement observée selon le nombre de modèles qui dépassent leur seuil
+   (592 jours, 5 sites, mai 2025 à décembre 2026), de novembre à mars puis d'avril à octobre */
+const RISK=[[2,11,20,36,58],[4,18,37,53,59]];
+/* arrivée habituelle, dont la pluie compte aussi */
+const DEST=[{la:18.561,lo:-71.315,to:{n:"La Descubierta",la:18.571,lo:-71.729}}];
+const destOf=s=>DEST.find(d=>Math.abs(d.la-s.la)<.03&&Math.abs(d.lo-s.lo)<.03)?.to;
+function rainRisk(m,k){
+  const a=Object.keys(RAIN).map(n=>m?.[n]?.[k]?.rain>=0?m[n][k].rain>=RAIN[n]:null).filter(x=>x!=null);if(a.length<2)return null;
+  const c=a.filter(Boolean).length,q=+k.slice(5,7);
+  return{c,n:a.length,p:RISK[q>=4&&q<=10?1:0][Math.round(c*4/a.length)]};
+}
+/* avis commun : vent et base jugés par la médiane des modèles, nuages par le plus juste, pluie par vote */
+function verdict(m,k,s,dm){
   const v=MODELS.map(([n])=>m[n]?.[k]?.v).filter(x=>x!=null).sort();if(v.length<2)return null;
   const gap=v[v.length-1]-v[0],md=v[Math.floor((v.length-1)/2)];
   const sp=MODELS.map(([n])=>m[n]?.[k]?.sun).filter(x=>x!=null),c=bestSun(s,n=>m[n]?.[k]?.sun??null),q=!c?[2]:c.x<.5?[0,"ciel couvert"]:c.x<.65?[1,"très nuageux"]:c.x>=.97?[1,"peu ou pas de nuages"]:[2];
-  return{v:Math.min(gap>1?Math.min(md,1):md,q[0]),n:v.length,gap,sun:c,why:q[1],split:sp.length>1&&Math.max(...sp)-Math.min(...sp)>.35};
+  const ra=rainRisk(m,k),rd=dm?rainRisk(dm,k):null,rp=Math.max(ra?.p??0,rd?.p??0),rq=rp>=50?0:rp>=15?1:2;
+  const wind=[["trop de vent","vent"],["vent soutenu","vent"],["base trop basse","base"],["base basse","base"]].map(([t])=>[t,MODELS.filter(([n])=>m[n]?.[k]?.why.includes(t)).length]).filter(x=>x[1]*2>=v.length).map(x=>x[0]);
+  const why=[...wind,q[1],rq<2?(rq?"averses possibles":"pluie probable")+(rd&&(rd.p>(ra?.p??0))?" à l'arrivée":""):null].filter(Boolean);
+  return{v:Math.min(gap>1?Math.min(md,1):md,q[0],rq),n:v.length,gap,sun:c,rain:ra,rainTo:rd,why:why.join(", "),split:sp.length>1&&Math.max(...sp)-Math.min(...sp)>.35};
 }
-const accord=o=>o.gap>1?"en désaccord":o.split?"en désaccord sur les nuages":["d'accord","assez d'accord"][o.gap];
+const accord=o=>o.gap>1?"désaccord des modèles sur le vent ou la base":o.split?"désaccord des modèles sur les nuages":"";
 const daysOf=ms=>[...new Set(ms.flatMap(m=>Object.values(m).flatMap(d=>d?Object.keys(d):[])))].sort();
 const tag=v=>el("span","v"+v,VERD[v]);
-function agreeSite(box,s,m){
+function agreeSite(box,s,m,dm){
   for(const k of daysOf([m])){
-    const o=verdict(m,k,s);if(!o)continue;
+    const o=verdict(m,k,s,dm),to=destOf(s);if(!o)continue;
     const d=el("details"),q=el("summary");
-    q.append(el("b","",dayName(k,{weekday:"short",day:"numeric",month:"short"})),tag(o.v),el("span","soft",(o.sun?`soleil ${Math.round(o.sun.x*100)}\u00a0%, `:"")+(o.why?o.why+", ":"")+`${o.n} modèles ${accord(o)}`));
-    const t=table(["","Vent au déco","Soleil","Pluie","Base estimée","Avis hors nuages"],MODELS.map(([n])=>{
+    q.append(el("b","",dayName(k,{weekday:"short",day:"numeric",month:"short"})),tag(o.v),el("span","soft",((o.sun?`soleil ${Math.round(o.sun.x*100)}\u00a0%, `:"")+(o.rain?`pluie ${o.rain.p}\u00a0%`+(o.rainTo?` (arrivée ${o.rainTo.p}\u00a0%)`:"")+", ":"")+[o.why,accord(o)].filter(Boolean).join(", ")).replace(/, $/,"")));
+    const t=table(["","Vent au déco","Soleil","Pluie","Base estimée","Vent et base"],MODELS.map(([n])=>{
       const x=m[n]?.[k];if(!x)return[n,m[n]?"pas encore":"indisponible","–","–","–","–"];
-      return[n,`${DIR[Math.round(x.w.d/45)%8]} ${Math.round(x.w.s)} km/h`+(x.up?"":" (au sol)"),x.sun==null?"–":Math.round(x.sun*100)+"\u00a0%",n1(x.rain)+" mm",x.base==null?"–":r50(x.base)+" m",VERD[x.v]+(x.why.length?" : "+x.why.join(", "):"")];
+      return[n,`${DIR[Math.round(x.w.d/45)%8]} ${Math.round(x.w.s)} km/h`+(x.up?"":" (au sol)"),x.sun==null?"–":Math.round(x.sun*100)+"\u00a0%",n1(x.rain)+" mm"+(x.rain>=RAIN[n]?" (alerte)":""),x.base==null?"–":r50(x.base)+" m",VERD[x.v]+(x.why.length?" : "+x.why.join(", "):"")];
     }));
-    d.append(q);if(o.sun)d.append(el("div","soft",`Nuages jugés avec ${names(o.sun.n)}`+(cloudOf(s).some(n=>o.sun.n.includes(n))?", le plus juste ici d'après le satellite.".replace("le plus juste",o.sun.n.length>1?"les plus justes":"le plus juste"):", faute de mieux aujourd'hui.")));d.append(t);box.append(d);
+    d.append(q);if(o.sun)d.append(el("div","soft",`Nuages jugés avec ${names(o.sun.n)}`+(cloudOf(s).some(n=>o.sun.n.includes(n))?", le plus juste ici d'après le satellite.".replace("le plus juste",o.sun.n.length>1?"les plus justes":"le plus juste"):", faute de mieux aujourd'hui.")));if(o.rain)d.append(el("div","soft",`Risque de pluie : ${o.rain.p}\u00a0% (${dry(o.rain)} en alerte)`+(o.rainTo?`. À l'arrivée, ${to.n} : ${o.rainTo.p}\u00a0% (${dry(o.rainTo)} en alerte)`:"")+"."));d.append(t);box.append(d);
   }
 }
-function agreeAll(box,list,ms){
-  const w=table(["",...list.map(s=>s.g||s.n)],daysOf(ms).map(k=>[dayName(k,{weekday:"short",day:"numeric"}),...list.map((s,i)=>{const o=verdict(ms[i],k,s);return o?o.v+"|"+accord(o):"–"})]));
+function agreeAll(box,list,ms,ds){
+  const w=table(["",...list.map(s=>s.g||s.n)],daysOf(ms).map(k=>[dayName(k,{weekday:"short",day:"numeric"}),...list.map((s,i)=>{const o=verdict(ms[i],k,s,ds[i]);return o?o.v+"|"+(o.rain?`pluie ${Math.max(o.rain.p,o.rainTo?.p??0)}\u00a0%`:accord(o)||" "):"–"})]));
   w.querySelectorAll("td").forEach(c=>{const[a,b]=c.textContent.split("|");if(b)c.replaceChildren(tag(+a),el("div","soft",b))});
   box.append(w);
 }
@@ -326,7 +341,8 @@ async function agree(items,id,force){
   const sum=$("out").querySelector("section");
   if(cur<0)$("out").prepend(box);else if(items.length>1&&sum)sum.after(box);else $("out").append(box);
   try{
-    const es=await agreeLoad(list,force),ms=es.map(e=>e.m);if(id!==seq)return;
+    const tos=list.map(destOf),ex=tos.filter(Boolean),all=await agreeLoad([...list,...ex],force),es=all.slice(0,list.length),ms=es.map(e=>e.m);if(id!==seq)return;
+    let xi=list.length;const ds=tos.map(t=>t?all[xi++].m:null);
     body.remove();
     /* soleil du meilleur modèle : bande sur le graphique et alerte si le RRFS est trop optimiste */
     shown.forEach(it=>{
@@ -337,8 +353,8 @@ async function agree(items,id,force){
         if(th&&q.x<.5)c.append(el("div","warn",`${names(q.n)} ${q.n.length>1?"voient":"voit"} un ciel couvert : thermiques sans doute bien plus faibles que sur ce graphique`))});
       draw(it);
     });
-    if(cur<0)agreeAll(box,list,ms);else list.forEach((s,i)=>agreeSite(box,s,ms[i]));
-    box.append(el("p","soft","Bon : vent de 20 km/h au plus, sans pluie, avec quelques nuages. Mauvais : plus de 28 km/h (15 nœuds), 1 mm de pluie, moins de 50 % de soleil ou base trop basse. 100 % de soleil = ciel clair. Cet avis ne juge pas la force des thermiques : regardez aussi le graphique. Si les modèles se contredisent franchement, l'avis est « Moyen » au mieux."));
+    if(cur<0)agreeAll(box,list,ms,ds);else list.forEach((s,i)=>agreeSite(box,s,ms[i],ds[i]));
+    box.append(el("p","soft","Bon : vent de 20 km/h au plus, risque de pluie sous 15 %, quelques nuages. Mauvais : plus de 28 km/h (15 nœuds), risque de pluie de 50 % ou plus, moins de 50 % de soleil ou base trop basse. 100 % de soleil = ciel clair. Cet avis ne juge pas la force des thermiques : regardez aussi le graphique. Si les modèles se contredisent franchement, l'avis est « Moyen » au mieux."));
   }catch(e){if(id===seq)body.textContent="Comparaison impossible pour le moment ("+e.message+"). Touchez Actualiser."}
 }
 /* --- quel modèle a raison : soleil prévu la veille contre satellite --- */
