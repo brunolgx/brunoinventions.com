@@ -79,7 +79,7 @@ a{color:#16508c}
 <p>La force du thermique est calculée à partir du chauffage du sol et de l'épaisseur de la couche convective donnés par le modèle. Le plafond utilisable est la hauteur où l'air monte encore à 1,1 m/s, soit à peu près le taux de chute d'un parapente, sans dépasser la base des nuages. C'est la même famille de méthode que XC Skies, mais pas sa formule exacte : les chiffres peuvent différer.</p>
 <p>Le RRFS est lu sur un relief lissé à 13 km. Brises locales, effets de vallée et thermiques de pente sont donc mal vus.</p>
 <p>L'accord des modèles compare cinq modèles : RRFS et GFS (États-Unis), ECMWF (Europe), ICON (Allemagne) et GEM (Canada). La base y est calculée simplement, avec la température et l'humidité au sol : elle peut différer de la ligne rose du graphique. S'ils sont en désaccord, la prévision est peu sûre.</p>
-<p>Le graphique vient du RRFS, sauf la bande « Soleil ». Les nuages sont jugés avec les modèles les plus justes d'après le satellite, d'avril 2025 à décembre 2026 : ECMWF partout, avec ICON à Galván et GEM à La Hoz. Même ces modèles n'annoncent la veille qu'un peu moins de la moitié des jours couverts.</p>
+<p>Le graphique vient du RRFS, sauf la bande « Soleil ». Les nuages sont jugés avec l'ECMWF seul : d'après le satellite, d'avril 2025 à décembre 2026, aucun modèle ne fait nettement mieux sur aucun des quatre sites. Il n'annonce pourtant la veille que 4 jours couverts sur 10.</p>
 <p>C'est une estimation, pas une prévision aéronautique officielle. Observez toujours les conditions sur place.</p>
 <p>Données : <a href="https://open-meteo.com/">Open-Meteo.com</a>, modèles de la NOAA, de l'ECMWF, du DWD et du service météo canadien.</p>
 </details>
@@ -180,7 +180,7 @@ async function load(force){
   }
   if(id!==seq)return;
   const at=new Date(Math.min(...list.map(s=>cache[key(s)].at)));
-  $("status").textContent="Version 9. RRFS 13 km, chargé à "+at.toLocaleTimeString("fr-FR",{hour:"2-digit",minute:"2-digit"});
+  $("status").textContent="Version 10. RRFS 13 km, chargé à "+at.toLocaleTimeString("fr-FR",{hour:"2-digit",minute:"2-digit"});
   const items=list.map(s=>({s,d:cache[key(s)].d}));render(items);agree(items,id,force);
 }
 
@@ -227,9 +227,8 @@ function summary(items){
 /* --- accord des modèles : cinq modèles, de 11 h à 16 h --- */
 const MODELS=[["RRFS","ncep_rrfs_north_america"],["ECMWF","ecmwf_ifs","ecmwf_ifs025"],["GFS","gfs_global","gfs_seamless"],["ICON","icon_global","icon_seamless"],["GEM","gem_global","gem_seamless"]];
 const ALEV=[1000,925,900,850,800,700],VERD=["Mauvais","Moyen","Bon"],DIR=["N","NE","E","SE","S","SO","O","NO"];
-/* modèles les plus justes pour les nuages, contrôle par satellite d'avril 2025 à décembre 2026 */
-const CLOUD=[[18.561,-71.315,["ICON","ECMWF"]],[18.257,-71.421,["ECMWF","GEM"]]];
-const cloudOf=s=>CLOUD.find(([a,b])=>Math.abs(s.la-a)<.15&&Math.abs(s.lo-b)<.15)?.[2]??["ECMWF"];
+/* modèle le plus juste pour les nuages, contrôle par satellite d'avril 2025 à décembre 2026 */
+const cloudOf=()=>["ECMWF"];
 /* soleil prévu par ces modèles (moyenne) ; à défaut, par tous ceux qui répondent */
 function bestSun(s,get){
   const f=l=>l.map(n=>[n,get(n)]).filter(x=>x[1]!=null),a=f(cloudOf(s)),b=a.length?a:f(MODELS.map(m=>m[0]));
