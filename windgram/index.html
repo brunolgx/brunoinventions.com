@@ -53,6 +53,11 @@ a{color:#16508c}
 <span>Barbules de vent en km/h : petite 5, grande 10, fanion 50</span>
 </div>
 
+<details><summary>Quel modèle a raison ? Nuages des 60 derniers jours</summary>
+<p>Compare le soleil prévu la veille par chaque modèle au soleil réellement reçu au sol, mesuré par le satellite GOES-19, de 11 h à 16 h, sur tous vos sites.</p>
+<button id="skb">Comparer les modèles</button><div id="sk" role="status" style="margin-top:10px"></div>
+</details>
+
 <details><summary>Contrôle : vols de La Hoz du 28 décembre</summary>
 <p>Compare le RRFS de ce jour-là aux deux traces GPS, aux trois points de la route et à l'ancien point.</p>
 <button id="chkb">Comparer</button><div id="chk" role="status" style="margin-top:10px"></div>
@@ -146,7 +151,7 @@ async function getJSON(u,tries=4){
       const r=await fetch(u,{signal:ac.signal,cache:"no-store"}),j=await r.json();
       if(!r.ok)throw Error(j.reason||("Erreur "+r.status));
       const a=Array.isArray(j)?j:[j];
-      if(a[0].hourly&&a.some(x=>!x.hourly.temperature_2m||x.hourly.temperature_2m.every(v=>v==null)))throw Error("Le serveur a renvoyé des données incomplètes");
+      if(u.includes("hourly=temperature_2m")&&a.some(x=>!x.hourly.temperature_2m||x.hourly.temperature_2m.every(v=>v==null)))throw Error("Le serveur a renvoyé des données incomplètes");
       return a;
     }catch(e){err=e}finally{clearTimeout(to)}
   }
@@ -173,7 +178,7 @@ async function load(force){
   }
   if(id!==seq)return;
   const at=new Date(Math.min(...list.map(s=>cache[key(s)].at)));
-  $("status").textContent="Version 6. RRFS 13 km, chargé à "+at.toLocaleTimeString("fr-FR",{hour:"2-digit",minute:"2-digit"});
+  $("status").textContent="Version 7. RRFS 13 km, chargé à "+at.toLocaleTimeString("fr-FR",{hour:"2-digit",minute:"2-digit"});
   const items=list.map(s=>({s,d:cache[key(s)].d}));render(items);agree(items,id,force);
 }
 
@@ -310,6 +315,65 @@ async function agree(items,id,force){
     if(cur<0)agreeAll(box,list,ms);else list.forEach((s,i)=>agreeSite(box,s,ms[i]));
     box.append(el("p","soft","Bon : vent de 20 km/h au plus, sans pluie, avec quelques nuages. Mauvais : plus de 28 km/h (15 nœuds), 1 mm de pluie, ciel bouché ou base trop basse. Cet avis ne juge pas la force des thermiques : regardez aussi le graphique. Si les modèles se contredisent franchement, l'avis est « Moyen » au mieux."));
   }catch(e){if(id===seq)body.textContent="Comparaison impossible pour le moment ("+e.message+"). Touchez Actualiser."}
+}
+/* --- quel modèle a raison : soleil prévu la veille contre satellite --- */
+const PAST=60,OFF=[[0,0],[.05,0],[-.05,0],[0,.05],[0,-.05]];
+const mean=a=>a.reduce((x,y)=>x+y,0)/a.length;
+/* rayonnement par ciel clair (Haurwitz), moyenne de l'heure qui finit à t h, heure locale UTC-4 */
+function clearSky(k,t,la,lo){
+  const R=Math.PI/180,n=(Date.parse(k+"T12:00:00Z")-Date.parse(k.slice(0,4)+"-01-01T12:00:00Z"))/864e5,B=2*Math.PI*(n-80)/365;
+  const eot=9.87*Math.sin(2*B)-7.53*Math.cos(B)-1.5*Math.sin(B),dec=23.45*R*Math.sin(B);
+  const ha=15*(t-.5+4+lo/15+eot/60-12)*R,c=Math.sin(la*R)*Math.sin(dec)+Math.cos(la*R)*Math.cos(dec)*Math.cos(ha);
+  return c<=.05?0:1098*c*Math.exp(-.057/c);
+}
+/* part de soleil de chaque jour, de 11 h à 16 h : 1 = ciel clair */
+function sunDays(r,name,s){
+  const v=r.hourly?.[name],by={},out={};if(!v)return out;
+  r.hourly.time.forEach((x,i)=>{const t=+x.slice(11,13),k=x.slice(0,10);if(t<12||t>16||v[i]==null)return;const q=by[k]??={a:0,c:0,n:0};q.a+=v[i];q.c+=clearSky(k,t,s.la,s.lo);q.n++});
+  for(const k in by)if(by[k].n===5)out[k]=Math.min(1.1,by[k].a/by[k].c);
+  return out;
+}
+const sky=x=>x>=.8?2:x>=.5?1:0,SKY=["couvert","mitigé","soleil"];
+async function skill(){
+  const out=$("sk"),btn=$("skb");btn.disabled=true;out.textContent="Chargement de 60 jours de satellite et de prévisions…";
+  try{
+    const list=spots.filter(s=>{if(!s.g)return true;const g=spots.filter(o=>o.g===s.g);return g[Math.floor(g.length/2)]===s}),nm=s=>s.g||s.n;
+    const today=new Date(Date.now()-4*36e5).toISOString().slice(0,10);
+    const tail=`&past_days=${PAST}&forecast_days=1&timezone=America%2FSanto_Domingo`,co=a=>"latitude="+a.map(s=>s.la.toFixed(4))+"&longitude="+a.map(s=>s.lo.toFixed(4));
+    const pts=list.flatMap(s=>OFF.map(([a,b])=>({la:s.la+a,lo:s.lo+b})));
+    const satOne=async m=>{const a=await getJSON("https://satellite-api.open-meteo.com/v1/archive?"+co(pts)+"&hourly=shortwave_radiation&models="+m+tail,2);
+      const d=a.map((r,i)=>sunDays(r,"shortwave_radiation",pts[i]));if(!d.some(x=>Object.keys(x).length))throw Error("satellite sans données");return d};
+    const P=await Promise.all([satOne("noaa_goes19").catch(()=>satOne("satellite_radiation_seamless")),...MODELS.map(async([,...ids])=>{
+      const v="shortwave_radiation_previous_day1";
+      for(const id of ids)try{const d=(await getJSON("https://previous-runs-api.open-meteo.com/v1/forecast?"+co(list)+"&hourly="+v+"&models="+id+tail,2)).map((r,i)=>sunDays(r,v,list[i]));if(d.some(x=>Object.keys(x).length>=15))return d}catch{}
+      return null})]);
+    const sat=P[0],mod=P.slice(1);
+    const obs=list.map((_,i)=>{const g=sat.slice(i*OFF.length,(i+1)*OFF.length),o={};for(const k of Object.keys(g[0]))if(k<today){const q=g.map(d=>d[k]).filter(x=>x!=null);if(q.length>=3)o[k]=mean(q)}return o});
+    const live=MODELS.map((m,j)=>({n:m[0],d:mod[j]})).filter(m=>m.d),dead=MODELS.filter((_,j)=>!mod[j]).map(m=>m[0]);
+    if(!live.length)throw Error("aucune ancienne prévision reçue");
+    /* repère : « demain comme aujourd'hui », dernière journée connue la veille au soir */
+    const prev=k=>new Date(Date.parse(k+"T12:00:00Z")-864e5).toISOString().slice(0,10);
+    const all=[...live,{n:"Repère : comme la veille",ref:1,d:obs.map(o=>Object.fromEntries(Object.keys(o).filter(k=>o[prev(k)]!=null).map(k=>[k,o[prev(k)]])))}];
+    /* mêmes jours et mêmes sites pour tous */
+    const C=[];obs.forEach((o,i)=>Object.keys(o).sort().forEach(k=>{if(all.every(m=>m.d[i]?.[k]!=null))C.push([i,k])}));
+    const days=[...new Set(C.map(c=>c[1]))].sort();
+    if(days.length<5)throw Error("trop peu de jours communs ("+days.length+")");
+    const E=(m,f=()=>true)=>C.filter(f).map(([i,k])=>m.d[i][k]-obs[i][k]);
+    const R=all.map(m=>{const e=E(m);return{m,n:m.n,mae:mean(e.map(Math.abs)),bias:mean(e),hit:mean(C.map(([i,k])=>sky(m.d[i][k])===sky(obs[i][k])?1:0)),day:days.map(k=>mean(E(m,c=>c[1]===k).map(Math.abs)))}}).sort((a,b)=>a.mae-b.mae);
+    const pc=x=>Math.round(x*100)+" %",T=R.filter(x=>!x.m.ref),ref=R.find(x=>x.m.ref);
+    /* écart entre deux modèles, jour par jour, comparé à sa dispersion */
+    const sure=(a,b)=>{const d=a.day.map((x,i)=>b.day[i]-x),m=mean(d),sd=Math.sqrt(mean(d.map(x=>(x-m)**2))*d.length/(d.length-1));return m>0&&m/(sd/Math.sqrt(d.length)||1e-9)>2};
+    let msg=`${days.length} jours communs, ${list.length} site${list.length>1?"s":""}. `;
+    if(T.length>1)msg+=sure(T[0],T[1])?`${T[0].n} est nettement le plus juste sur cette période.`:`${T[0].n} arrive en tête, mais l'écart avec ${T[1].n} est trop faible pour conclure.`;
+    if(!sure(T[0],ref))msg+=" Aucun modèle ne fait nettement mieux que « comme la veille ».";
+    const box=[el("p","",msg),table(["","Erreur moyenne","Ciel bien vu","Tendance"],R.map(x=>[x.n,pc(x.mae),pc(x.hit),x.m.ref?"–":Math.abs(x.bias)<.05?"équilibré":x.bias>0?"trop de soleil (+"+pc(x.bias)+")":"trop de nuages (−"+pc(-x.bias)+")"]))];
+    if(list.length>1)box.push(el("h2","","Erreur par site"),table(["",...list.map(nm)],T.map(x=>[x.n,...list.map((_,i)=>{const e=E(x.m,c=>c[0]===i);return e.length?pc(mean(e.map(Math.abs))):"–"})])));
+    const at=Math.max(0,list.findIndex(s=>cur>=0&&(s===spots[cur]||(s.g&&s.g===spots[cur].g)))),last=Object.keys(obs[at]).sort().slice(-7).reverse();
+    box.push(el("h2","","7 derniers jours : "+nm(list[at])),table(["","Satellite",...live.map(m=>m.n)],last.map(k=>[dayName(k,{weekday:"short",day:"numeric"}),`${SKY[sky(obs[at][k])]} ${pc(obs[at][k])}`,...live.map(m=>m.d[at][k]==null?"–":`${SKY[sky(m.d[at][k])]} ${pc(m.d[at][k])}`)])));
+    box.push(el("p","soft","100 % = ciel clair. Soleil : 80 % et plus. Mitigé : 50 à 80 %. Couvert : moins de 50 %. Le satellite est moyenné sur environ 10 km autour du site. Les voiles hauts comptent aussi comme des nuages. Ce classement ne juge ni la pluie, ni le vent, ni les thermiques."+(dead.length?" Sans anciennes prévisions : "+dead.join(", ")+".":"")));
+    out.replaceChildren(...box);
+  }catch(e){out.textContent="Comparaison impossible : "+e.message}
+  btn.disabled=false;
 }
 /* contrôle : RRFS du jour du vol contre les traces GPS */
 async function check(){
@@ -470,7 +534,7 @@ function buttons(){
   $("spots").replaceChildren(...spots.map((s,i)=>s.g&&spots.findIndex(o=>o.g===s.g)!==i?null:mk(s.g||s.n,i===cur||!!(s.g&&spots[cur]?.g===s.g),()=>{cur=i;buttons();load()})).filter(Boolean),mk("Tous",cur<0,()=>{cur=-1;buttons();load()}));
   $("del").replaceChildren(...(spots.length>1?spots:[]).map((s,i)=>{const b=el("button","","Retirer "+s.n);b.onclick=()=>{spots=spots.filter((_,j)=>j!==i);store.set("tw-spots",spots);cur=0;buttons();load()};return b}));
 }
-$("chkb").onclick=check;
+$("chkb").onclick=check;$("skb").onclick=skill;
 $("reload").onclick=()=>load(true);
 $("add").addEventListener("submit",async e=>{
   e.preventDefault();
